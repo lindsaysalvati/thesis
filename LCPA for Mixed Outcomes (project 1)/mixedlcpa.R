@@ -1,0 +1,2514 @@
+##################
+# Inner function #
+##################
+
+library(mvtnorm)
+library(MASS)
+
+# singular test
+singularity <- function(X){
+  X <- X
+  if (sum(is.nan(X)) == 0){
+    tmp <- eigen(X)
+    if ( sum(is.nan(tmp$values)) == 0 & sum(is.complex(tmp$values)) == 0){
+      index <- sum(tmp$values <= 1e-8) 
+      if (index != 0){ 
+        singular <- TRUE
+      } else {
+        singular <- FALSE
+      }
+    } else {
+      singular <- TRUE
+    }
+  } else {
+    singular <- TRUE
+  }
+  return(singular)
+}
+
+# locate all parameters
+
+# missing functions:
+Emis <- function(y, mu, sigma){
+  ## Replace missing observation to its conditional expectation under MVN ##
+  mu <- mu
+  sigma <- sigma
+  y <- y
+  if (length(y) > 1){
+    misid <- which(is.na(y))
+    ml <- length(misid)
+    ol <- length(y) - ml
+    if (ml*ol == 0){
+      return(y)
+    } else if (ml > 0){
+      yobs <- y[-misid]
+      ymis <- y[misid]
+      Covinv <- ginv(sigma[-misid,-misid]) # Moore-Penrose inverse to avoid error during simulation 
+      E <- matrix(mu[misid], ncol = 1) + matrix(sigma[misid,-misid],nrow = ml) %*% Covinv %*% matrix((yobs - mu[-misid]), ncol = 1)
+      y[misid] <- as.vector(E)
+      return(y)
+    }
+  } else {
+    return(mu)
+  }
+}
+
+Vmis <- function(y,sigma,index1,index2){
+  ## Find variance-covariance metrix of Ymis given Yobs in individual-level ##
+  sigma <- sigma
+  y <- y
+  misid <- which(is.na(y))
+  ml <- length(misid)
+  ol <- length(y) - ml
+  SS <- matrix(0, length(y), length(y))
+  if (ml*ol == 0){
+    # Either all missing or all complete #
+    return(0)
+  } else if (ml > 0){
+    # At least one is observed and one is missing # 
+    Soo <- sigma[-misid,-misid]
+    Smm <- sigma[misid,misid]
+    Som <- sigma[-misid,misid]
+    Smo <- sigma[misid,-misid]
+    Covinv <- ginv(Soo) # Moore-Penrose inverse to avoid error during simulation
+    E <- Smm - Smo %*% Covinv %*% Som
+    SS[misid,misid] <- E
+    return(SS[index1,index2])
+  }
+}
+
+#normal density fn:
+norm.density2 <- function(Y, mean, sigma){
+  Y <- Y
+  P <- length(Y)
+  obs <- which(is.na(Y) == FALSE)
+  if (sum(is.na(Y)) == P){
+    tmp <- 1
+  } else {
+    Y.obs <- Y[obs] 
+    mu <- matrix(mean, P, 1, byrow = TRUE)
+    mu.obs <- mu[obs,]
+    sigma.obs <- sigma[obs, obs]
+    tmp <- exp( - t(Y.obs - mu.obs) %*% ginv(sigma.obs) %*% (Y.obs - mu.obs) / 2)
+    if (is.null(dim(sigma.obs)) == TRUE){
+      tmp <- (sigma.obs^(-1/2)) * tmp 
+    } else { 
+      if (det(sigma.obs) > 0){
+        tmp <- (det(sigma.obs)^(-1/2)) * tmp
+      } else {
+        cat('Caution!! Covariance matrix of is singular')
+      } 
+    }
+  } 
+  return(tmp)
+}
+
+#####################
+# MixLCPA functions #
+#####################
+
+#for self-generated data:
+MixLCPA.generate.data <- function(N, X = NULL, Xt = NULL, param){
+  N <- N
+  X <- X 
+  Xt <- Xt
+  param <- param
+  P <- c(dim(param$mu)[1],dim(param$rho)[1]) 
+  nlvc <- dim(param$mu)[2]
+  nt <- dim(param$mu)[3]
+  npf <- length(param$prop)
+  nrs <- apply(param$rho[,,1,1] > 0, 1, sum)
+  rho.length <- sum(nrs - 1) * nt * nlvc[2]
+  mu.length <- prod(dim(param$mu))
+  sigma.length <- prod(dim(param$sigma))
+  if (is.null(Xt) & is.null(param$alpha)){ 
+    ncovt <- 0
+  } else {
+    ncovt <- dim(param$alpha)[1]
+  }
+  if (is.null(X) & is.null(param$beta)){ 
+    ncov <- 0
+  } else {
+    ncov <- dim(param$beta)[1] - 1
+  } 
+  prop.length <- (ncov + 1) * (npf - 1) 
+  eta.length <- (ncovt + 1) * (nlvc - 1) * nt * npf
+  num.param <- prop.length + eta.length + mu.length + rho.length
+  if (is.null(X) & (is.null(param$beta) == FALSE)){ 
+    X <- matrix(1,N,ncov+1)
+    for (q in 2:(ncov+1)){
+      X[,q] <- rnorm(N,1,1)  
+    }
+  }
+  if (ncov == 0){
+    prop <- matrix(param$prop, N, npf, byrow = TRUE)
+  } else {
+    prop <- exp(X %*% param$beta) / apply(exp(X %*% param$beta),1,sum)
+  }
+  eta <- array(0,c(N, nlvc, nt, npf))
+  if (ncovt == 0){
+    for (t in 1:nt){
+      for (pf in 1:npf){
+        eta[,,t,pf] <- matrix(param$eta[,t,pf], nrow = N, , ncol = nlvc, byrow = TRUE)  
+      }
+    }
+  } else {
+    eta <- array(0,c(N, nlvc, nt, npf))
+    for (t in 1:nt){
+      for (pf in 1:npf){
+        tmp <- exp(Xt[,,t] %*% param$alpha[,,pf]) / apply(exp(Xt[,,t] %*% param$alpha[,,pf]),1,sum)    
+        eta[,,t,pf] <- exp(Xt[,,t] %*% param$alpha[,,pf]) / apply(exp(Xt[,,t] %*% param$alpha[,,pf]),1,sum)    
+      }
+    }
+  }
+  
+  # Generate profile #
+  profile <- rep(0,N)
+  if (ncov == 0){
+    id <- rmultinom(N, 1, prop[1,])
+    profile <- apply(id, 2, which.max)
+  } else {
+    for (i in 1:N){
+      ran <- t(rmultinom(1, 1, prop[i,]))
+      profile[i] <- which(ran == 1)
+    }
+  }
+  
+  # Generate class #
+  class <- array(0, c(N, nt, npf))
+  for (pf in 1:npf){
+    w.pf <- profile == pf
+    if (sum(w.pf) >= 1){ 
+      for (t in 1:nt){ 
+        if (ncovt == 0){ 
+          ran <- rmultinom(sum(w.pf), size=1, prob=eta[1,,t,pf])
+          class[w.pf, t, pf] <- apply(ran, 2, which.max)
+        } else {
+          id.w.pf <- which(w.pf)
+          for (id in id.w.pf){ 
+            tt <- t(rmultinom(n=1, size=1, prob=eta[id,,t,pf]))
+            class[id, t, pf] <- which(tt == 1)
+          }
+        }
+      }
+    }
+  }
+  ## class[id,t]
+  class <- apply(class, c(1,2), sum) 
+  
+  Y1 <- array(0, c(N, P[1], nt))
+  for (t in 1:nt){
+    for (cls in 1:nlvc){
+      tmp <- class[,t] == cls
+      if (sum(tmp) != 0){
+        tmp.dat <- rmvnorm(n=sum(tmp), param$mu[,cls,t], param$sigma[,,cls,t])
+      }
+      Y1[tmp,1:P[1],t] <- tmp.dat
+    }
+  }
+  R <- array(0, c(N, P[2], nt))
+  for (t in 1:nt){
+    for (cls in 1:nlvc){
+      tmp <- class[,t] == cls
+      if (sum(tmp) > 1){
+        Rtmp <- R[tmp,,t]  
+        for (p in 1:P[2]){
+          ran <- runif(sum(tmp), 0, 1)
+          w.cum <- rep(F, sum(tmp))
+          for (k in 1:nrs[p]){
+            w <- param$rho[p,k,cls,t] >= ran
+            if (sum(w) > 0){ 
+              Rtmp[w,p] <- k
+            }  
+            w.cum <- w | w.cum
+            ran[w.cum] <- 100
+            ran[!w.cum] <- ran[!w.cum] - param$rho[p,k,cls,t]
+          }
+        }
+        R[tmp,,t] <- Rtmp
+      }
+    }
+  }
+  Y <- array(0, c(N, max(P), nt, 2))
+  Y[,1:P[1],,1] <- Y1 
+  Y[,1:P[2],,2] <- R 
+  output <- list()
+  output$Y <- Y
+  output$Xt <- Xt
+  output$X <- X
+  output$class <- class
+  output$profile <- profile
+  return(output) 
+}
+
+MixLCPA.EM <- function(Y, X, Xt, param){
+  Y <- Y
+  X <- X
+  Xt <- Xt 
+  param <- param  
+  if (is.null(dim(Y)) == TRUE){
+    Y <- matrix(Y,length(Y),1) #turn into correct form 
+  }
+  if (is.null(X) == TRUE){
+    ncov <- 0 
+  } else {
+    ncov <- dim(X)[2] - 1 
+  }
+  if (is.null(Xt) == TRUE){
+    ncovt <- 0 
+  } else {
+    ncovt <- dim(Xt)[2] - 1 
+  }
+  N <- dim(Y)[1]
+  mean <- param$mu
+  nlvc <- dim(param$mu)[2] #number latent vars
+  nt <- dim(param$mu)[3] #number time pts
+  sigma <- param$sigma 
+  P <- c(dim(param$mu)[1],dim(param$rho)[1]) 
+  npf <- length(param$prop) #number profiles
+  if (P[2] > 1){ #get length of each cat variable
+    nrs <- apply(param$rho[,,1,1] > 0, 1, sum) #apply sum counts how many probs > 0
+  } else { # so if there was a categorical variable with only 2 levels but others with 4, the 2 level would only have probs in 1,2 and 3,4 would be 0
+    nrs <- length(param$rho[,,1,1])
+  } 
+
+  # conversion fns
+  alpha.convert <- function(vector){ 
+    alpha <- array(0, c(ncovt+1, ncls, npf))
+    for (pf in 1:npf){
+      for (cls in 2:ncls){
+        alpha[,cls,pf] <- vector[index.alpha(cls-1,pf)]
+      }
+    }
+    return(alpha)
+  }
+
+  beta.convert <- function(vector){
+    vector<- vector
+    beta <- matrix(0, nrow=(ncov+1),ncol=npf)
+    beta[,-1] <- vector[1:prop.length]
+    return(beta)
+  }
+
+  # calculate score difference - not used in this code.
+  mu.score.dff <- function(y, param){
+    y <- matrix(y, 1, dim(param$mu)[1])
+    obs <- which(is.na(y) == FALSE)
+    for (t in 1:nt){
+      for (cls in 1:nlvc){
+        tmp <- y - matrix(param$mu[,cls,t], 1, P[1], byrow = TRUE)
+      }
+    }
+    return(tmp)
+  }
+
+  ##get lengths for parameters
+  if (param$rho.time == TRUE){
+    rho.length <- sum(nrs - 1) * nlvc 
+  } else { 
+    rho.length <- sum(nrs - 1) * nt * nlvc #for each time point - when rho.time = false
+  } 
+  if (param$mu.time == TRUE){
+    mu.length <- dim(param$mu)[1]*nlvc
+  } else { 
+    mu.length <- dim(param$mu)[1]*nlvc * nt  #for each time point - when mu.time = false
+  }  
+
+  if (param$sigma.time == TRUE){
+    sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 
+  } else { 
+    sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 * nt #for each time point - when sigma.time = false
+  } 
+  if (ncov == 0){
+    prop.length <- npf - 1
+  } else {
+    prop.length <- (ncov + 1) * (npf - 1)  
+  }
+  if (ncovt == 0){
+    eta.length <- (nlvc - 1) * nt * npf
+  } else {
+    eta.length <- (ncovt + 1) * (nlvc - 1) * npf
+  }  
+  num.param <- prop.length + eta.length + mu.length + rho.length #total number of parameters
+  
+  # Index fuctions 
+  index.prop <- 1:(npf-1) 
+  index.mu <- function(cls,t){
+    t <- t 
+    cls <- cls
+    tt <- 1:P[1]
+    cls.effect <- P[1] * (cls - 1)
+    time.effect <- P[1] * nlvc * (t-1)
+    value <- tt + cls.effect + time.effect
+    return(value) 
+  }
+  index.sigma <- function(cls,t){
+    t <- t 
+    cls <- cls
+    tt <- 1:(P[1]*P[1])
+    cls.effect <- P[1] * P[1] * (cls - 1)
+    time.effect <- P[1] * P[1] * nlvc * (t-1)
+    value <- tt + cls.effect + time.effect
+    return(value)
+  }
+  index.rho <- function(p,cls,t){
+    t <- t
+    p <- p
+    cls <- cls
+    res.effect <- 1:(nrs[p]-1)
+    if (p == 1){
+      item.effect <- 0
+    } else {
+      item.effect <- numeric(P[2])
+      for (item in 1:(p-1)){
+        item.effect[item] <- nrs[item]-1
+      }
+    }
+    cls.effect <- sum(nrs - 1) * (cls - 1)
+    time.effect <- sum(nrs - 1)*nlvc*(t-1) 
+    value <- res.effect + sum(item.effect) + cls.effect + time.effect
+    return(value)
+  }
+  index.eta <- function(t,pf){
+    t <- t 
+    pf <- pf
+    cls.effect <- 1:(nlvc - 1) 
+    time.effect <- (nlvc - 1) * (t - 1)
+    pf.effect <- (nlvc - 1) * nt * (pf - 1)
+    value <- cls.effect + pf.effect + time.effect
+    return(value)
+  }
+  index.alpha <- function(cls,pf){
+    pf <- pf 
+    cls <- cls
+    tt <- 1:(ncovt + 1) 
+    cls.effect <- (ncovt + 1) * (cls - 1)
+    pf.effect <- (ncovt + 1) * (nlvc - 1) * (pf - 1)
+    value <- tt + cls.effect + pf.effect
+    return(value)
+  }
+  index.beta <- function(pf){
+    pf <- pf
+    tt <- 1:(ncov + 1) 
+    pf.effect <- (ncov + 1) * (pf - 1)
+    value <- tt + pf.effect
+    return(value)  
+  } 
+  param.invert <- function(param){
+    if (is.null(param$beta) == TRUE){
+      ncov <- 0
+    } else {
+      ncov <- dim(param$beta)[1] - 1
+      index.beta <- function(pf){
+        pf <- pf
+        tt <- 1:(ncov + 1) 
+        pf.effect <- (ncov + 1) * (pf - 1)
+        value <- tt + pf.effect
+        return(value)  
+      }
+    } 
+    param <- param
+    P <- c(dim(param$mu)[1],dim(param$rho)[1])
+    nlvc <- dim(param$rho)[3] 
+    nt <- dim(param$mu)[3]
+    if (is.na(nt) == TRUE){
+      nt <- 1
+    } 
+    npf <- length(param$prop)
+    mean <- param$mu
+    sigma <- param$sigma 
+    if (param$rho.time == TRUE){
+      rho.length <- sum(nrs - 1) * nlvc
+    } else { 
+      rho.length <- sum(nrs - 1) * nt * nlvc
+    } 
+    if (param$mu.time == TRUE){
+      mu.length <- dim(param$mu)[1]*nlvc
+    } else { 
+      mu.length <- dim(param$mu)[1]*nlvc * nt
+    } 
+    if (param$sigma.time == TRUE){
+      sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2
+    } else { 
+      sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 * nt
+    } 
+    if (is.null(param$beta) == TRUE){
+      prop.length <- npf - 1
+    } else {
+      prop.length <- (ncov + 1) * (npf - 1) 
+    }
+    if (is.null(param$alpha) == TRUE){
+      eta.length <- (nlvc - 1) * nt * npf
+    } else {
+      eta.length <- (ncovt + 1) * (nlvc - 1) * nt * npf
+    }  
+    num.param <- prop.length + eta.length + mu.length + rho.length
+    theta <- rep(NA, num.param)
+    if (is.null(param$beta) == TRUE){
+      theta[index.prop] <- param$prop[2:npf]
+    } else {
+      for (pf in 2:npf){
+        theta[index.beta(pf - 1)] <- param$beta[,pf]
+      }
+    }
+    for (pf in 1:npf){
+      for (t in 1:nt){
+        theta[prop.length + index.eta(t,pf)] <- param$eta[1:(nlvc-1),t,pf] 
+      } 
+    }
+    if (param$mu.time == FALSE){
+      for (t in 1:nt){
+        for (p in 1:P[1]){
+          for (cls in 1:nlvc){
+            theta[prop.length + eta.length + index.mu(cls,t)] <- param$mu[,cls,t]
+          } 
+        }
+      } 
+    } else {
+      for (p in 1:P[1]){
+        for (cls in 1:nlvc){
+          theta[prop.length + eta.length + index.mu(cls,1)] <- param$mu[,cls,1]
+        }   
+      }
+    }
+    if (param$rho.time == FALSE){
+      for (t in 1:nt){
+        for (p in 1:P[2]){
+          for (cls in 1:nlvc){
+            theta[prop.length + eta.length + mu.length + index.rho(p,cls,t)] <- param$rho[p,1:(nrs[p]-1),cls,t]  
+          } 
+        }
+      } 
+    } else {
+      for (p in 1:P[2]){
+        for (cls in 1:nlvc){
+          theta[prop.length + eta.length + mu.length + index.rho(p,cls,1)] <- param$rho[p,1:(nrs[p]-1),cls,1]  
+        } 
+      }
+    }
+    return(theta)
+  }
+
+  new.param <- param #make a copy
+  if (is.null(X)){ #getting number of covariates
+    ncov <- 0
+  } else {
+    ncov <- dim(X)[2] - 1
+  }
+  output <- list()
+ 
+  if (ncov == 0){ #update proportions
+    prop <- matrix(param$prop, N, npf, byrow = TRUE)
+  } else {
+    xb <- exp(X %*% param$beta) 
+    prop <- xb / apply(xb, 1, sum)
+  }
+  
+  ## E-step ##
+  
+  # categorical probs
+  rho.p <- array(1,c(N,P[2],nlvc,nt)) #intialize rho probs
+  for (t in 1:nt){ #each time point
+    for (cls in 1:nlvc){ #each class
+      for (p in 1:P[2]){ #each variable in length of categorical probs
+        for (k in 1:nrs[p]){
+          id <- which(Y[,p,t,2] == k) #identify values
+          rho.p[id,p,cls,t] <- param$rho[p,k,cls,t]  #use prior probabilities
+        }
+      }
+    }
+  } 
+  rho.prod <- apply(rho.p, c(1,3,4), prod) #collapses p dimension (joint prob of all cat vars given [,class,time])
+
+  #continuous variables
+  norm.prod <- array(1,c(N,nlvc,nt))
+  for (t in 1:nt){
+    for (cls in 1:nlvc){
+      if (P[1] == 1){
+        id <- which(is.na(Y[,1,t,1]) == FALSE)
+        norm.prod[id,cls,t] <- dnorm(Y[id,1,t,1], mean = param$mu[1,cls,t], sd = param$sigma[1,1,cls,t])
+      } else { 
+        norm.prod[,cls,t] <- a <- apply(Y[,1:P[1],t,1], 1, norm.density2, mean = param$mu[,cls,t], sigma = param$sigma[,,cls,t])
+      } 
+    }
+  }   
+  
+  # Forward probability # = alpha
+  npat <- nlvc**nt #number of possible combinations of latent variable profiles
+  pat.mat <- matrix(0,npat,nt) # matrix of all possible combos
+  for (t in 1:nt){
+    pat.mat[,t] <- rep(1:nlvc, each = nlvc^(nt - t))
+  } 
+  
+  alpha <- array(0, c(N, nlvc, nt, npf)) 
+  
+  #for time point one: eta*norm*rho
+  for (pf in 1:npf){
+    for (cls in 1:nlvc){
+      eta.prod <- param$eta[cls,1,pf]
+      res.prod <- norm.prod[,cls,1] * rho.prod[,cls,1]
+      alpha[,cls,1,pf] <- eta.prod * res.prod
+    } 
+  }
+  #for time points 2 - nt
+  for (t in 2:nt){
+    tmp <- apply(alpha[,,t-1,], c(1,3), sum) #sum over past time points
+    for (pf in 1:npf){
+      for (cls in 1:nlvc){
+        eta.prod <- param$eta[cls,t,pf]  #eta is prob of class at certain time given profile
+        res.prod <- norm.prod[,cls,t] * rho.prod[,cls,t]
+        alpha[,cls,t,pf] <- tmp[,pf] * eta.prod * res.prod #eta*norm*rho * sum(alpha past time points)
+      }
+    }
+  }
+  num <- matrix(0, N, npf)
+  for (pf in 1:npf){
+    num[,pf] <- prop[,pf] * apply(alpha[,,nt,pf], 1, sum) #gamma * sum over each class for each time point
+  }
+  obslik <- apply(num, 1, sum) #sum over all profiles #use this in denominator 
+  loglik <- sum(log(obslik))
+  #post.pf <- num / obslik
+  
+  # Backward probability #
+  lambda <- array(1,c(N, npf, nt)) #start with all=1 so that it leaves time=T as 1
+  for (t in (nt-1):1){ 
+    for (pf in 1:npf){ 
+      lambda.tmp <- array(1,c(N,nlvc))
+      for (cls in 1:nlvc){
+        eta.prod <- param$eta[cls,t+1,pf]  #eta is prob of class at certain time given profile
+        res.prod <- norm.prod[,cls,t+1] * rho.prod[,cls,t+1]
+        lambda.tmp[,cls] <- lambda[,pf,t+1] * res.prod * eta.prod 
+      }
+      lambda[,pf,t] <- apply(lambda.tmp, 1, sum) #sum over all classes
+    }
+  }
+  numer <- array(0,c(N,nlvc,nt,npf))
+  for (t in 1:nt){
+    for (pf in 1:npf){
+      for (cls in 1:nlvc){
+        numer[,cls,t,pf] <- prop[,pf] * alpha[,cls,t,pf] * lambda[,pf,t] #gamma*alhpa*lambda
+      }
+    }
+  }
+  
+  #obslik from before
+  theta.pf.cls.t <- numer / obslik #probability of latent class membership ct at a single time point t
+  
+  theta.cls.t <- apply(theta.pf.cls.t, c(1,2,3), sum)  #marginal prob of being in class at time t
+  theta.cls <- apply(theta.cls.t, c(1,2), sum)  #marginal prob of being in class
+  theta.pf <- matrix(0, N, npf) #marginal prob of being in profile
+  for (pf in 1:npf){
+    theta.pf[,pf] <- apply(theta.pf.cls.t[,,nt,pf], 1, sum)
+  }
+  
+  rm(numer, alpha, lambda)
+  
+  ## Score function ##
+  score <- rep(NA, prop.length + eta.length + mu.length + rho.length)
+  if (ncov == 0){
+    prop.element <- rep(NA, npf)  
+    for (pf in 1:npf){
+      prop.element[pf] <- sum(theta.pf[,pf]) / param$prop[pf] #sum theta_u / gamma_u
+    }
+    const <- cbind(diag(1,npf-1),rep(-1,npf-1))    
+    score[1:(npf - 1)] <- const %*% prop.element
+  } else { #when there are covariates
+    beta.element <- array(0,c(ncov+1, npf)) 
+    for (p in 1:(ncov + 1)){
+      for (pf in 1:npf){
+        beta.element[p,pf] <- sum( X[,p]*(theta.pf[,pf] - prop[,pf])) #sum x_ip(theta_u - gamma_u)
+      } 
+    }  
+    for (pf in 2:npf){ 
+      score[index.beta(pf - 1)] <- beta.element[,pf] #do we impose constraints ? 
+    }  
+  } 
+  eta.element <- array(NA,c(nlvc,nt,npf))
+  for (pf in 1:npf){
+    for (t in 1:nt){
+      for (cls in 1:nlvc){
+        eta.element[cls,t,pf] <- sum(theta.pf.cls.t[,cls,t,pf]) / param$eta[cls,t,pf] #sum theta_u,ct / eta
+      }
+    }
+  }  
+  for (t in 1:nt){ #constraints to reduce dimensionality
+    constr <- cbind(diag(1,nlvc-1),rep(-1,nlvc-1))
+    for (pf in 1:npf){
+      score[prop.length + index.eta(t,pf)] <- constr %*% matrix(eta.element[,t,pf], nlvc, 1)
+    }
+  }
+  mu.element <- array(0, c(P[1], nlvc, nt))
+  Y.imp <- Y
+  if (param$mu.time == FALSE){
+    for (t in 1:nt){
+      obs <- which(apply(is.na(Y[,,t,1]), 1, sum) != P[1])
+      for (cls in 1:nlvc){
+        if (P[1] == 1){ 
+          id <- which(is.na(Y[,1,t,1])) 
+          Y.imp[id,1,t,1] <- param$mu[1,cls,t]
+        } else {
+          Y.imp[,1:P[1],t,1] <- t(apply(Y[,1:P[1],t,1], 1, Emis, mu = param$mu[,cls,t], sigma= param$sigma[,,cls,t]))
+        }  
+        for (p in 1:P[1]){
+          tmp <- (Y.imp[obs,p,t,1] - param$mu[p,cls,t]) / param$sigma[p,p,cls,t]  
+          mu.element[p,cls,t] <- sum(theta.cls.t[obs,cls,t] * tmp)
+        }
+        score[prop.length + eta.length + index.mu(cls,t)] <- mu.element[,cls,t]
+      }
+    }  
+  } else {
+    for (t in 1:nt){
+      obs <- which(apply(is.na(Y[,,t,1]), 1, sum) != P[1])
+      for (cls in 1:nlvc){
+        if (P[1] == 1){ 
+          id <- which(is.na(Y[,1,t,1])) 
+          Y.imp[id,1,t,1] <- param$mu[1,cls,t]
+        } else {
+          Y.imp[,1:P[1],t,1] <- t(apply(Y[,1:P[1],t,1], 1, Emis, mu = param$mu[,cls,t], sigma= param$sigma[,,cls,t]))
+        }
+        for (p in 1:P[1]){
+          tmp <- (Y.imp[obs,p,t,1] - param$mu[p,cls,t]) / param$sigma[p,p,cls,t]  
+          mu.element[p,cls,t] <- sum(theta.cls.t[obs,cls,t] * tmp)
+        }
+      }
+    }  #this part is what changes when mu constraint=true
+    for (t in 1:nt){
+      obs <- which(apply(is.na(Y[,,t,1]), 1, sum) != P[1])
+      for (cls in 1:nlvc){
+        if (P[1] > 1){ 
+          score[prop.length + eta.length + index.mu(cls,t)] <- apply(mu.element[,cls,], 1, sum) 
+        } else { # mu.element[,cls,] is a matrix where rows are variable and columns are time for each class
+          # then it sums over each row so output is a sum of all the times for each variable
+          score[prop.length + eta.length + index.mu(cls,t)] <- sum(mu.element[1,cls,])
+        }  
+      }
+    }  
+  }
+  rm(tmp)   
+  rho.element <- array(0, c(P[2], max(nrs), nlvc, nt))
+  for (t in 1:nt){
+    for (p in 1:(P[2])){
+      for (k in 1:nrs[p]){        
+        id1 <- is.na(Y[,p,t,2]) == FALSE
+        id2 <- Y[,p,t,2] == k
+        obs <- id1 & id2 
+        for (cls in 1:nlvc){
+          rho.element[p,k,cls,t] <- sum(theta.cls.t[obs,cls,t]) / param$rho[p,k,cls,t]   #sum theta_c_t * I(Zipt=k)/rho
+        } 
+      }
+    }
+  } 
+  if (param$rho.time == TRUE){
+    rho.element <- apply(rho.element, c(1,2,3), sum)
+    for (cls in 1:nlvc){
+      for (p in 1:P[2]){
+        conmat <- cbind(diag(1,nrs[p]-1),rep(-1,nrs[p]-1))
+        score[prop.length + eta.length + mu.length + index.rho(p,cls,1)] <- conmat %*% matrix(rho.element[p,1:nrs[p],cls], nrs[p], 1)
+      }
+    } 
+  } else {
+    for (t in 1:nt){
+      for (cls in 1:nlvc){
+        for (p in 1:P[2]){
+          conmat <- cbind(diag(1,nrs[p]-1),rep(-1,nrs[p]-1))
+          score[prop.length + eta.length + mu.length + index.rho(p,cls,t)] <- conmat %*% matrix(rho.element[p,1:nrs[p],cls,t], nrs[p], 1)
+        }
+      }
+    } 
+  }
+  
+  ## M-step ##
+  if (ncov == 0){ 
+    new.param$prop <- apply(theta.pf, 2, mean) #notes mean theta_u
+    output$singular <- FALSE
+  } else{
+    beta.beta.mat <- array(0, c((ncov+1),(ncov+1),npf,npf))
+    for (q in 1:(ncov+1)){
+      for (s in 1:(ncov+1)){
+        for (pf1 in 1:npf){
+          for (pf2 in 1:npf){
+            if (pf1 == pf2){
+              beta.beta.mat[q,s,pf1,pf2] <- sum( X[,s]*X[,q]*( theta.pf[,pf1]*(1 - theta.pf[,pf2]) - prop[,pf1]*(1 - prop[,pf2]) ) )
+            } else {
+              beta.beta.mat[q,s,pf1,pf2] <- sum( -X[,s]*X[,q]*( theta.pf[,pf1]*theta.pf[,pf2] - prop[,pf1]*prop[,pf2] ) )
+            }
+          }     
+        }
+      }  
+    }
+    beta.beta <- matrix(0,prop.length,prop.length)
+    for (pf1 in 2:npf){
+      for (pf2 in 2:npf){
+        beta.beta[index.beta(pf1 - 1),index.beta(pf2 - 1)] <- beta.beta.mat[,,pf1,pf2]
+      }
+    }
+    thetas <- param.invert(param)[1:prop.length] 
+    singular.test <- singularity(-beta.beta)
+    if (singular.test == FALSE){ 
+      cat('NR success!!')
+      up.thetas <- thetas - solve(beta.beta) %*% score[1:prop.length]
+      up.beta <- beta.convert(up.thetas) 
+      new.param$beta <- up.beta
+      new.param$beta.hessian <- beta.beta
+      xb <- exp(X %*% up.beta)
+      xb <- xb / apply(xb, 1, sum)
+      new.param$prop <- apply(xb, 2, mean)
+      output$singular <- singular.test
+    } else {
+      cat('NR failed...')
+      new.param <- param
+      new.param$beta.hessian <- beta.beta
+      output$singular <- singular.test
+    }
+  }
+  for (t in 1:nt){
+    for (pf in 1:npf){
+      for (cls in 1:nlvc){
+        new.param$eta[cls,t,pf] <- sum(theta.pf.cls.t[,cls,t,pf]) / sum(theta.pf[,pf]) #sum theta_u_ct / sum theta_u
+      }
+    }
+  }
+  new.param$rho <- array(0,c(P[2], max(nrs), nlvc, nt))
+  tmp.rho.numo <- array(NA,c(P[2], max(nrs), nlvc, nt)) 
+  for (t in 1:nt){
+    for (p in 1:P[2]){
+      for (k in 1:nrs[p]){
+        obs <- which(Y[,p,t,2] == k)
+        mis <- which(is.na(Y[,p,t,2]) == TRUE) 
+        for (cls in 1:nlvc){ #sum observed (theta_ct * I(zipt=k)) + sum missing (theta_ct rho (m))
+          tmp.rho.numo[p,k,cls,t] <- sum(theta.cls.t[obs,cls,t], theta.cls.t[mis,cls,t]*param$rho[p,k,cls,t])
+        }
+      }
+    }
+  }
+  for (cls in 1:nlvc){
+    for (p in 1:P[2]){
+      for (k in 1:nrs[p]){
+        new.param$rho[p,k,cls,] <- sum(tmp.rho.numo[p,k,cls,]) / sum(theta.cls[,cls]) #sum of sum over time whih is theta.cls
+      }
+    }
+  }
+  if (param$mu.time == FALSE){ 
+    for (t in 1:nt){
+      for (cls in 1:nlvc){
+        if (P[1] == 1){ 
+          id <- which(is.na(Y[,1,t,1])) 
+          Y.imp[id,1,t,1] <- param$mu[1,cls,t]
+        } else {
+          Y.imp[,1:P[1],t,1] <- t(apply(Y[,1:P[1],t,1], 1, Emis, mu = param$mu[,cls,t], sigma = param$sigma[,,cls,t]))
+        } 
+        for (p in 1:P[1]){
+          obs <- which(is.na(Y.imp[,p,t,1]) == FALSE) 
+          new.param$mu[p,cls,t] <- sum(theta.cls.t[obs,cls,t]*Y.imp[obs,p,t,1]) / sum(theta.cls.t[obs,cls,t])
+        }  
+      }
+    }
+  } else {
+    ## M step for mu and sigma should be fixed -> Y.imp should be fixed!
+    tmp.mu.numo <- array(NA,c(P[1], nlvc, nt))
+    tmp.denomo <- array(NA,c(nlvc, nt))
+    for (t in 1:nt){
+      obs <- which(apply(is.na(Y[,,t,1]), 1, sum) != P[1])
+      for (cls in 1:nlvc){
+        if (P[1] == 1){ 
+          id <- which(is.na(Y[,1,t,1])) 
+          Y.imp[id,1,t,1] <- param$mu[1,cls,t]
+        } else {
+          Y.imp[,1:P[1],t,1] <- t(apply(Y[,1:P[1],t,1], 1, Emis, mu = param$mu[,cls,t], sigma = param$sigma[,,cls,t]))
+        }  
+        for (p in 1:P[1]){
+          # obs <- which(is.na(Y.imp[,p,t,1]) == FALSE) 
+          tmp.mu.numo[p,cls,t] <- sum(theta.cls.t[obs,cls,t]*Y.imp[obs,p,t,1])
+        }  
+      }
+    }
+    for (t in 1:nt){
+      obs <- which(apply(is.na(Y[,,t,1]), 1, sum) != P[1])
+      for (cls in 1:nlvc){
+        tmp.denomo[cls,t] <- sum(theta.cls.t[obs,cls,t])
+      }
+    }
+    for (cls in 1:nlvc){
+      for (p in 1:P[1]){
+        new.param$mu[p,cls,] <- sum(tmp.mu.numo[p,cls,]) / sum(tmp.denomo[cls,])
+      }
+    }
+  }
+  
+  # Vmis(y, sigma, index1, index2) #
+  tmpcov <- array(0,c(N,P[1],P[1],nlvc,nt))
+  for (t in 1:nt){  
+    for (cls in 1:nlvc){
+      for (p in 1:P[1]){
+        for (q in 1:P[1]){
+          mis <- which(is.na(Y[,p,t,1]) & is.na(Y[,q,t,1]))
+          if (length(mis) > 1){
+            if (P[1] > 1){
+              tmpcov[mis,p,q,cls,t] <- apply(Y[mis,1:P[1],t,1], 1, Vmis, sigma = param$sigma[1:P[1],1:P[1],cls,t], index1 = p, index2 = q)
+            } else {
+              cat('?!?!?!?!','\n') 
+            }
+          } else if (length(mis) == 1){
+            tmpcov[mis,p,q,cls,t] <- Vmis(y = Y[mis,1:P[1],t,1], sigma = param$sigma[1:P[1],1:P[1],cls,t], index1 = p, index2 = q)
+          }           
+        } 
+      }
+    }
+  }
+  tmp <- array(0,c(N,P[1],P[1]))
+  if (param$sigma.time == FALSE){
+    for (t in 1:nt){  
+      for (cls in 1:nlvc){
+        Y.imp[,1:P[1],t,1] <- t(apply(Y[,1:P[1],t,1], 1, Emis, mu = param$mu[,cls,t], sigma= param$sigma[,,cls,t]))
+        yy <- Y.imp[,1:P[1],t,1] - matrix(new.param$mu[,cls,t], N, P[1], byrow = TRUE)
+        for (p in 1:P[1]){
+          for (q in 1:P[1]){
+            obs <- which(is.na(yy[,p]) == FALSE & is.na(yy[,q]) == FALSE)
+            tmp[obs,p,q] <- yy[obs,p] * yy[obs,q] * theta.cls.t[obs,cls,t]
+          }
+        } 
+        for (p in 1:P[1]){
+          for (q in 1:P[1]){
+            obs <- which(is.na(yy[,p]) == FALSE & is.na(yy[,q]) == FALSE)
+            mis <- which(is.na(Y[,p,t,1]) & is.na(Y[,q,t,1]))
+            new.param$sigma[p,q,cls,t] <- sum(tmp[obs,p,q], tmpcov[mis,p,q,cls,t]*theta.cls.t[mis,cls,t]) / sum(theta.cls.t[obs,cls,t])
+          } #when constraint = false no double sum
+        } 
+      }
+    }
+    rm(tmp,yy,tmpcov)
+  } else {
+    sigma.numo <- array(0, c(P[1], P[1], nlvc, nt))
+    tmp.denomo <- array(NA,c(nlvc, nt))
+    for (t in 1:nt){  
+      for (cls in 1:nlvc){
+        Y.imp[,1:P[1],t,1] <- t(apply(Y[,1:P[1],t,1], 1, Emis, mu = param$mu[,cls,t], sigma= param$sigma[,,cls,t]))
+        yy <- Y.imp[,1:P[1],t,1] - matrix(new.param$mu[,cls,t], N, P[1], byrow = TRUE)
+        for (p in 1:P[1]){
+          for (q in 1:P[1]){
+            obs <- which(is.na(yy[,p]) == FALSE & is.na(yy[,q]) == FALSE)
+            tmp[obs,p,q] <- yy[obs,p] * yy[obs,q] * theta.cls.t[obs,cls,t]
+          }
+        } 
+        for (p in 1:P[1]){
+          for (q in 1:P[1]){
+            obs <- which(is.na(yy[,p]) == FALSE & is.na(yy[,q]) == FALSE)
+            mis <- which(is.na(Y[,p,t,1]) & is.na(Y[,q,t,1]))
+            sigma.numo[p,q,cls,t] <- sum(tmp[obs,p,q], tmpcov[mis,p,q,cls,t]*theta.cls.t[mis,cls,t])
+          }#num = sum sum theta_ict{(Y_ipt - mu p|c)*(Y_iqt - mu q|c) + C_hat}
+        }
+      }
+    }
+    for (t in 1:nt){
+      obs <- which(apply(is.na(Y[,,t,1]), 1, sum) != P[1])
+      for (cls in 1:nlvc){
+        tmp.denomo[cls,t] <- sum(theta.cls.t[obs,cls,t]) #sum sum theta_ict
+      }
+    }
+    for (cls in 1:nlvc){
+      for (p in 1:P[1]){
+        for (q in 1:P[1]){
+          new.param$sigma[p,q,cls,] <- sum(sigma.numo[p,q,,]) / sum(tmp.denomo)
+        }
+      } 
+    }
+  }
+  output$param <- new.param
+  output$loglik <- loglik   
+  output$score <- score
+  output$theta.pf.cls.t <- theta.pf.cls.t
+  output$theta.pf <- theta.pf
+  return(output)
+}
+
+MixLCPA.EM.iteration <- function(Y, X, Xt, param, max.iter = 100){
+  ## Variance component of Normal distribution is common for all latent classes
+  ## The special case of MixLCPA.EM.iteration
+  Y <- Y
+  N <- dim(Y)[1]
+  param <- param
+  P <- c(dim(param$mu)[1],dim(param$rho)[1]) 
+  nt <- dim(param$mu)[3]
+  if (is.na(nt) == TRUE){
+    nt <- 1
+  } 
+  if (P[2] > 1){ #get length of each cat variable
+    nrs <- apply(param$rho[,,1,1] > 0, 1, sum) #apply sum counts how many probs > 0
+  } else { # so if there was a categorical variable with only 2 levels but others with 4, the 2 level would only have probs in 1,2 and 3,4 would be 0
+    nrs <- length(param$rho[,,1,1])
+  } 
+  if (is.null(X) == TRUE){
+    ncov <- 0 
+  } else {
+    ncov <- dim(X)[2] - 1 
+  }
+  if (is.null(Xt) == TRUE){
+    ncovt <- 0 
+  } else {
+    ncovt <- dim(Xt)[2] - 1 
+  }
+  nlvc <- dim(param$mu)[2] #number latent vars
+  npf <- length(param$prop) #number profiles
+  eps <- 1/100000
+  max.iter <- max.iter
+  iter <- 1
+  dif <- 1
+  loglik <- 0
+  new.param <- param
+
+
+  ##get lengths for parameters
+  if (param$rho.time == TRUE){
+    rho.length <- sum(nrs - 1) * nlvc 
+  } else { 
+    rho.length <- sum(nrs - 1) * nt * nlvc #for each time point - when rho.time = false
+  } 
+  if (param$mu.time == TRUE){
+    mu.length <- dim(param$mu)[1]*nlvc
+  } else { 
+    mu.length <- dim(param$mu)[1]*nlvc * nt  #for each time point - when mu.time = false
+  }  
+
+  if (param$sigma.time == TRUE){
+    sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 
+  } else { 
+    sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 * nt #for each time point - when sigma.time = false
+  } 
+
+  if (ncov == 0){
+    prop.length <- npf - 1
+  } else {
+    prop.length <- (ncov + 1) * (npf - 1)  
+  }
+  if (ncovt == 0){
+    eta.length <- (nlvc - 1) * nt * npf
+  } else {
+    eta.length <- (ncovt + 1) * (nlvc - 1) * npf
+  }  
+  num.param <- prop.length + eta.length + mu.length + rho.length #total number of parameters
+  # Index fuctions 
+  index.prop <- 1:(npf-1) 
+  index.mu <- function(cls,t){
+    t <- t 
+    cls <- cls
+    tt <- 1:P[1]
+    cls.effect <- P[1] * (cls - 1)
+    time.effect <- P[1] * nlvc * (t-1)
+    value <- tt + cls.effect + time.effect
+    return(value) 
+  }
+  index.sigma <- function(cls,t){
+    t <- t 
+    cls <- cls
+    tt <- 1:(P[1]*P[1])
+    cls.effect <- P[1] * P[1] * (cls - 1)
+    time.effect <- P[1] * P[1] * nlvc * (t-1)
+    value <- tt + cls.effect + time.effect
+    return(value)
+  }
+  index.rho <- function(p,cls,t){
+    t <- t
+    p <- p
+    cls <- cls
+    res.effect <- 1:(nrs[p]-1)
+    if (p == 1){
+      item.effect <- 0
+    } else {
+      item.effect <- numeric(P[2])
+      for (item in 1:(p-1)){
+        item.effect[item] <- nrs[item]-1
+      }
+    }
+    cls.effect <- sum(nrs - 1) * (cls - 1)
+    time.effect <- sum(nrs - 1)*nlvc*(t-1) 
+    value <- res.effect + sum(item.effect) + cls.effect + time.effect
+    return(value)
+  }
+  index.eta <- function(t,pf){
+    t <- t 
+    pf <- pf
+    cls.effect <- 1:(nlvc - 1) 
+    time.effect <- (nlvc - 1) * (t - 1)
+    pf.effect <- (nlvc - 1) * nt * (pf - 1)
+    value <- cls.effect + pf.effect + time.effect
+    return(value)
+  }
+  index.alpha <- function(cls,pf){
+    pf <- pf 
+    cls <- cls
+    tt <- 1:(ncovt + 1) 
+    cls.effect <- (ncovt + 1) * (cls - 1)
+    pf.effect <- (ncovt + 1) * (nlvc - 1) * (pf - 1)
+    value <- tt + cls.effect + pf.effect
+    return(value)
+  }  
+  index.beta <- function(pf){
+    pf <- pf
+    tt <- 1:(ncov + 1) 
+    pf.effect <- (ncov + 1) * (pf - 1)
+    value <- tt + pf.effect
+    return(value)  
+  } 
+  param.invert <- function(param){
+    if (is.null(param$beta) == TRUE){
+      ncov <- 0
+    } else {
+      ncov <- dim(param$beta)[1] - 1
+      index.beta <- function(pf){
+        pf <- pf
+        tt <- 1:(ncov + 1) 
+        pf.effect <- (ncov + 1) * (pf - 1)
+        value <- tt + pf.effect
+        return(value)  
+      }
+    } 
+    param <- param
+    P <- c(dim(param$mu)[1],dim(param$rho)[1])
+    if (P[2] > 1){ #get length of each cat variable
+      nrs <- apply(param$rho[,,1,1] > 0, 1, sum) #apply sum counts how many probs > 0
+    } else { # so if there was a categorical variable with only 2 levels but others with 4, the 2 level would only have probs in 1,2 and 3,4 would be 0
+      nrs <- length(param$rho[,,1,1])
+    } 
+    nlvc <- dim(param$rho)[3] 
+    nt <- dim(param$mu)[3]
+    if (is.na(nt) == TRUE){
+      nt <- 1
+    } 
+    npf <- length(param$prop)
+    mean <- param$mu
+    sigma <- param$sigma 
+    if (param$rho.time == TRUE){
+      rho.length <- sum(nrs - 1) * nlvc
+    } else { 
+      rho.length <- sum(nrs - 1) * nt * nlvc
+    } 
+    if (param$mu.time == TRUE){
+      mu.length <- dim(param$mu)[1]*nlvc
+    } else { 
+      mu.length <- dim(param$mu)[1]*nlvc * nt
+    } 
+    if (param$sigma.time == TRUE){
+      sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2
+    } else { 
+      sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 * nt
+    } 
+    if (is.null(param$beta) == TRUE){
+      prop.length <- npf - 1
+    } else {
+      prop.length <- (ncov + 1) * (npf - 1) 
+    }
+    if (is.null(param$alpha) == TRUE){
+      eta.length <- (nlvc - 1) * nt * npf
+    } else {
+      eta.length <- (ncovt + 1) * (nlvc - 1) * nt * npf
+    }  
+    num.param <- prop.length + eta.length + mu.length + rho.length
+    theta <- rep(NA, num.param)
+    if (is.null(param$beta) == TRUE){
+      theta[index.prop] <- param$prop[2:npf]
+    } else {
+      for (pf in 2:npf){
+        theta[index.beta(pf - 1)] <- param$beta[,pf]
+      }
+    }
+    for (pf in 1:npf){
+      for (t in 1:nt){
+        theta[prop.length + index.eta(t,pf)] <- param$eta[1:(nlvc-1),t,pf] 
+      } 
+    }
+    if (param$mu.time == FALSE){
+      for (t in 1:nt){
+        for (p in 1:P[1]){
+          for (cls in 1:nlvc){
+            theta[prop.length + eta.length + index.mu(cls,t)] <- param$mu[,cls,t]
+          } 
+        }
+      } 
+    } else {
+      for (p in 1:P[1]){
+        for (cls in 1:nlvc){
+          theta[prop.length + eta.length + index.mu(cls,1)] <- param$mu[,cls,1]
+        }   
+      }
+    }
+    if (param$rho.time == FALSE){
+      for (t in 1:nt){
+        for (p in 1:P[2]){
+          for (cls in 1:nlvc){
+            theta[prop.length + eta.length + mu.length + index.rho(p,cls,t)] <- param$rho[p,1:(nrs[p]-1),cls,t]  
+          } 
+        }
+      } 
+    } else {
+      for (p in 1:P[2]){
+        for (cls in 1:nlvc){
+          theta[prop.length + eta.length + mu.length + index.rho(p,cls,1)] <- param$rho[p,1:(nrs[p]-1),cls,1]  
+        } 
+      }
+    }
+    return(theta)
+  }
+  while (dif >= eps & iter != (max.iter + 1)) {
+    
+    tmp <- tryCatch(
+      MixLCPA.EM(Y, X, Xt, param),
+      error = function(e) {
+        cat("NR failed... using old loglik\n")
+        return(NULL)
+      }
+    )
+    
+    if (is.null(tmp) || tmp$singular == TRUE) {
+      # if NR failed or model got singular, keep old param/loglik
+      new.param <- param
+      new.loglik <- loglik
+      break
+    } else {
+      new.param   <- tmp$param
+      new.loglik  <- tmp$loglik
+      dif.loglik  <- new.loglik - loglik
+      
+      a <- param.invert(param)
+      b <- param.invert(new.param)
+      dif <- max(abs(b - a), na.rm = TRUE)
+      
+      cat(iter, "th iteration...", new.loglik, dif, "\n")
+      
+      iter  <- iter + 1
+      param <- new.param
+      loglik <- new.loglik
+    }
+  }
+  
+  output <- list()
+  if (ncov > 0){
+    output$beta.hessian <- tmp$beta.hessian
+  }
+  output$singular <- tmp$singular # Need to quit algorithm when Hessian matrix is singular
+  output$param <- new.param
+  output$loglik <- new.loglik
+  output$BIC <- (-2*new.loglik + num.param*log(N))
+  output$score <- tmp$score
+  output$class_probs <- tmp$theta.pf.cls.t
+  output$profile_probs <- tmp$theta.pf
+  return(output)
+}
+	# Random starting function #
+MixLCPA.ran.start <- function(Y, model){
+  Y <- Y
+  model <- model
+  max.iter <- model$max.iter
+  nrep <- model$nrep
+  nt <- model$nt
+  P <- model$P
+  nlvc <- model$nlvc
+  npf <- model$npf   
+  nrs <- model$nrs
+  ncov <- model$ncov
+
+  inival <- list()
+  inival$mu.time <- FALSE
+  inival$rho.time <- FALSE
+  inival$sigma.time <- FALSE
+  inival$mu <- array(1, c(P[1], nlvc, nt))
+  inival$sigma <- array(0,c(P[1],P[1],nlvc,nt))
+  output <- logliks <- list()
+  for (rep in 1:nrep){
+    set.seed(rep)
+    cat(rep,'th random starting value....','\n')
+    for (t in 1:nt){
+      Ytmp <- na.omit(Y[,1:P[1],t,1])
+      kms <- kmeans(Ytmp, nlvc)
+      for (cls in 1:nlvc){
+        inival$sigma[,,cls,t] <- cov(Ytmp[which(kms$cluster == cls),1:P[1]])
+        inival$mu[,cls,t] <- as.vector(rmvnorm(1, kms$centers[cls,], inival$sigma[,,cls,t])) 
+      }
+    }
+    inival$rho <- array(0, c(P[2],max(nrs),nlvc,nt))
+    for (p in 1:P[2]){
+      for (cls in 1:nlvc){
+        tmprho <- runif(nrs[p])
+        inival$rho[p,1:nrs[p],cls,1] <- tmprho / sum(tmprho)
+      } 
+    }
+    inival$rho[,,,-1] <- inival$rho[,,,1]
+    inival$eta <- array(0,c(nlvc,nt,npf))
+    for (t in 1:nt){
+      for (pf in 1:npf){
+        tmpeta <- runif(nlvc)
+        inival$eta[,t,pf] <- tmpeta / sum(tmpeta)
+      }
+    }
+    tmpprop <- runif(npf)
+    inival$prop <- tmpprop / sum(tmpprop)
+    ncovt <- 0
+    ncov <- 0
+    tmp <- MixLCPA.EM.iteration(Y = Y, X = NULL, Xt = NULL, param = inival, max.iter = max.iter)
+    output[[rep]] <- tmp$param
+    logliks[[rep]] <- tmp$loglik
+  }  
+  max.num <- which.max(unlist(logliks))[1] # choose the result with the highest likelihood function
+  param <- output[[max.num]]
+  return(param)
+}
+
+##############################
+# Hessian matrix for MixLCPA #
+##############################
+
+MixLCPA.Hessian <- function(Y, X, param){
+  Y <- Y
+  X <- X
+  if (is.null(X)){
+    ncov <- 0
+  } else {
+    ncov <- dim(X)[2] - 1
+  }
+  param <- param  
+  if (is.null(dim(Y)) == TRUE){
+    Y <- matrix(Y,length(Y),1)
+  }
+  N <- dim(Y)[1]
+  mean <- param$mu
+  nlvc <- dim(param$mu)[2]
+  nt <- dim(param$mu)[3]
+  sigma <- param$sigma 
+  P <- c(dim(param$mu)[1],dim(param$rho)[1]) 
+  npf <- length(param$prop)
+  if (P[2] > 1){
+    nrs <- apply(param$rho[,,1,1] > 0, 1, sum)
+  } else {
+    nrs <- length(param$rho[,,1,1])
+  } 
+  # conversion fns
+  alpha.convert <- function(vector){ 
+    alpha <- array(0, c(ncovt+1, ncls, npf))
+    for (pf in 1:npf){
+      for (cls in 2:ncls){
+        alpha[,cls,pf] <- vector[index.alpha(cls-1,pf)]
+      }
+    }
+    return(alpha)
+  }
+  beta.convert <- function(vector){
+    vector<- vector
+    beta <- matrix(0, nrow=(ncov+1),ncol=npf)
+    beta[,-1] <- vector[1:prop.length]
+    return(beta)
+  }
+  # calculate score difference - not used in this code.
+  mu.score.dff <- function(y, param){
+    y <- matrix(y, 1, dim(param$mu)[1])
+    obs <- which(is.na(y) == FALSE)
+    for (t in 1:nt){
+      for (cls in 1:nlvc){
+        tmp <- y - matrix(param$mu[,cls,t], 1, P[1], byrow = TRUE)
+      }
+    }
+    return(tmp)
+  }
+ ##get lengths for parameters
+  if (param$rho.time == TRUE){
+    rho.length <- sum(nrs - 1) * nlvc 
+  } else { 
+    rho.length <- sum(nrs - 1) * nt * nlvc #for each time point - when rho.time = false
+  } 
+  if (param$mu.time == TRUE){
+    mu.length <- dim(param$mu)[1]*nlvc
+  } else { 
+    mu.length <- dim(param$mu)[1]*nlvc * nt  #for each time point - when mu.time = false
+  }  
+  if (param$sigma.time == TRUE){
+    sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 
+  } else { 
+    sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 * nt #for each time point - when sigma.time = false
+  } 
+  if (ncov == 0){
+    prop.length <- npf - 1
+  } else {
+    prop.length <- (ncov + 1) * (npf - 1)  
+  }
+  if (ncovt == 0){
+    eta.length <- (nlvc - 1) * nt * npf
+  } else {
+    eta.length <- (ncovt + 1) * (nlvc - 1) * npf
+  }  
+  num.param <- prop.length + eta.length + mu.length + rho.length #total number of parameters
+  index.prop <- 1:(npf-1) 
+  index.mu <- function(cls,t){
+    t <- t 
+    cls <- cls
+    tt <- 1:P[1]
+    cls.effect <- P[1] * (cls - 1)
+    time.effect <- P[1] * nlvc * (t-1)
+    value <- tt + cls.effect + time.effect
+    return(value) 
+  }
+  index.sigma <- function(cls,t){
+    t <- t 
+    cls <- cls
+    tt <- 1:(P[1]*P[1])
+    cls.effect <- P[1] * P[1] * (cls - 1)
+    time.effect <- P[1] * P[1] * nlvc * (t-1)
+    value <- tt + cls.effect + time.effect
+    return(value)
+  }
+  index.rho <- function(p,cls,t){
+    t <- t
+    p <- p
+    cls <- cls
+    res.effect <- 1:(nrs[p]-1)
+    if (p == 1){
+      item.effect <- 0
+    } else {
+      item.effect <- numeric(P[2])
+      for (item in 1:(p-1)){
+        item.effect[item] <- nrs[item]-1
+      }
+    }
+    cls.effect <- sum(nrs - 1) * (cls - 1)
+    time.effect <- sum(nrs - 1)*nlvc*(t-1) 
+    value <- res.effect + sum(item.effect) + cls.effect + time.effect
+    return(value)
+  }
+  index.eta <- function(t,pf){
+    t <- t 
+    pf <- pf
+    cls.effect <- 1:(nlvc - 1) 
+    time.effect <- (nlvc - 1) * (t - 1)
+    pf.effect <- (nlvc - 1) * nt * (pf - 1)
+    value <- cls.effect + pf.effect + time.effect
+    return(value)
+  }
+  index.alpha <- function(cls,pf){
+    pf <- pf 
+    cls <- cls
+    tt <- 1:(ncovt + 1) 
+    cls.effect <- (ncovt + 1) * (cls - 1)
+    pf.effect <- (ncovt + 1) * (nlvc - 1) * (pf - 1)
+    value <- tt + cls.effect + pf.effect
+    return(value)
+  }
+  index.beta <- function(pf){
+    pf <- pf
+    tt <- 1:(ncov + 1) 
+    pf.effect <- (ncov + 1) * (pf - 1)
+    value <- tt + pf.effect
+    return(value)  
+  } 
+  param.invert <- function(param){
+    if (is.null(param$beta) == TRUE){
+      ncov <- 0
+    } else {
+      ncov <- dim(param$beta)[1] - 1
+      index.beta <- function(pf){
+        pf <- pf
+        tt <- 1:(ncov + 1) 
+        pf.effect <- (ncov + 1) * (pf - 1)
+        value <- tt + pf.effect
+        return(value)  
+      }
+    } 
+    param <- param
+    P <- c(dim(param$mu)[1],dim(param$rho)[1])
+    nlvc <- dim(param$rho)[3] 
+    nt <- dim(param$mu)[3]
+    if (is.na(nt) == TRUE){
+      nt <- 1
+    } 
+    npf <- length(param$prop)
+    mean <- param$mu
+    sigma <- param$sigma 
+    if (param$rho.time == TRUE){
+      rho.length <- sum(nrs - 1) * nlvc
+    } else { 
+      rho.length <- sum(nrs - 1) * nt * nlvc
+    } 
+    if (param$mu.time == TRUE){
+      mu.length <- dim(param$mu)[1]*nlvc
+    } else { 
+      mu.length <- dim(param$mu)[1]*nlvc * nt
+    } 
+    if (param$sigma.time == TRUE){
+      sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2
+    } else { 
+      sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 * nt
+    } 
+    if (is.null(param$beta) == TRUE){
+      prop.length <- npf - 1
+    } else {
+      prop.length <- (ncov + 1) * (npf - 1) 
+    }
+    if (is.null(param$alpha) == TRUE){
+      eta.length <- (nlvc - 1) * nt * npf
+    } else {
+      eta.length <- (ncovt + 1) * (nlvc - 1) * nt * npf
+    }  
+    num.param <- prop.length + eta.length + mu.length + rho.length
+    theta <- rep(NA, num.param)
+    if (is.null(param$beta) == TRUE){
+      theta[index.prop] <- param$prop[2:npf]
+    } else {
+      for (pf in 2:npf){
+        theta[index.beta(pf - 1)] <- param$beta[,pf]
+      }
+    }
+    for (pf in 1:npf){
+      for (t in 1:nt){
+        theta[prop.length + index.eta(t,pf)] <- param$eta[1:(nlvc-1),t,pf] 
+      } 
+    }
+    if (param$mu.time == FALSE){
+      for (t in 1:nt){
+        for (p in 1:P[1]){
+          for (cls in 1:nlvc){
+            theta[prop.length + eta.length + index.mu(cls,t)] <- param$mu[,cls,t]
+          } 
+        }
+      } 
+    } else {
+      for (p in 1:P[1]){
+        for (cls in 1:nlvc){
+          theta[prop.length + eta.length + index.mu(cls,1)] <- param$mu[,cls,1]
+        }   
+      }
+    }
+    if (param$rho.time == FALSE){
+      for (t in 1:nt){
+        for (p in 1:P[2]){
+          for (cls in 1:nlvc){
+            theta[prop.length + eta.length + mu.length + index.rho(p,cls,t)] <- param$rho[p,1:(nrs[p]-1),cls,t]  
+          } 
+        }
+      } 
+    } else {
+      for (p in 1:P[2]){
+        for (cls in 1:nlvc){
+          theta[prop.length + eta.length + mu.length + index.rho(p,cls,1)] <- param$rho[p,1:(nrs[p]-1),cls,1]  
+        } 
+      }
+    }
+    return(theta)
+  }
+  new.param <- param
+  output <- list()
+  if (ncov == 0){
+    prop <- matrix(param$prop, N, npf, byrow = TRUE)
+  } else {
+    xb <- exp(X %*% param$beta)
+    prop <- xb / apply(xb, 1, sum)
+  }
+  index.beta <- function(pf){
+    pf <- pf
+    tt <- 1:(ncov + 1) 
+    pf.effect <- (ncov + 1) * (pf - 1)
+    value <- tt + pf.effect
+    return(value)  
+  } 
+  
+  ## Full-dimensional complete data likelihood ##
+  rho.p <- array(1,c(N,P[2],nlvc,nt))
+  for (t in 1:nt){
+    for (cls in 1:nlvc){
+      for (p in 1:P[2]){
+        for (k in 1:nrs[p]){
+          id <- which(Y[,p,t,2] == k) 
+          rho.p[id,p,cls,t] <- param$rho[p,k,cls,t]  
+        }
+      }
+    }
+  } 
+  rho.prod <- apply(rho.p, c(1,3,4), prod) 
+  norm.prod <- array(1,c(N,nlvc,nt))
+  for (t in 1:nt){
+    for (cls in 1:nlvc){
+      if (P[1] == 1){
+        id <- which(is.na(Y[,1,t,1]) == FALSE)
+        norm.prod[id,cls,t] <- dnorm(Y[id,1,t,1], mean = param$mu[1,cls,t], sd = param$sigma[1,1,cls,t])
+      } else { 
+        norm.prod[,cls,t] <- apply(Y[,1:P[1],t,1], 1, norm.density2, mean = param$mu[,cls,t], sigma = param$sigma[,,cls,t])
+      } 
+    }
+  }   
+  npat <- nlvc**nt #number of possible time combos
+  pat.mat <- matrix(0,npat,nt)
+  for (t in 1:nt){
+    pat.mat[,t] <- rep(1:nlvc, each = nlvc^(nt - t)) #all possible time combos in matrix form
+  }
+  comlik <- array(0, c(N, npat, npf)) #initialize complete likelihood, each person, each possible combo, given pf number
+  for (pf in 1:npf){
+    for (pat in 1:npat){
+      pe <- rep(1, nt)
+      rp <- matrix(1, N, nt)
+      for (t in 1:nt){
+        cls <- pat.mat[pat,t] #each possible class at specific time point  
+        pe[t] <- param$eta[cls,t,pf]  #get prob of being in class cls at time t given pf 
+        rp[,t] <- rho.prod[,cls,t] * norm.prod[,cls,t] #item response prob given class and prob of continuous outcomes given class at time t
+      } 
+      comlik[,pat,pf]  <- prop[,pf] * prod(pe) * apply(rp,1,prod) #gamma(u) * prod t=1^T eta * phi * rho prod
+    }
+  } #com lik[,pat,pf] -> rows are people column is possible combo of classes over time and 3rd dim is pf 
+  obslik <- apply(comlik, 1, sum) #obs likelihood is sum over all classes
+  post.pf <- apply(comlik, c(1,3), sum) / obslik #collapses pat dimension and divides by observed. prob of profile
+  post.cls.t.pf <- array(0, c(N, nlvc, nt, npf)) 
+  for (pf in 1:npf){
+    for (t in 1:nt){
+      for (cls in 1:nlvc){
+        colist <- which(pat.mat[,t] == cls) #identify which columns in comlik correspond to each cls 
+        post.cls.t.pf[,cls,t,pf] <- apply(comlik[,colist,pf], 1, sum) / obslik #sum over all of the probs corresponding to that class for a certain time
+      } #prob of each class at each time pt given each pf
+    }
+  }
+  post.cls1.t1.cls2.t2.pf <- array(0, c(N, nlvc, nt, nlvc, nt, npf)) #row each person for comparing class1 time 1 and class 2 time 2 for each profile
+  for (pf in 1:npf){
+    for (t1 in 1:nt){
+      for (t2 in 1:nt){
+        if (t1 != t2){ 
+          for (cls1 in 1:nlvc){
+            for (cls2 in 1:nlvc){
+              colist <- which(pat.mat[,t1] == cls1 & pat.mat[,t2] == cls2) #same as above but now doing it for sequence of classes?
+              post.cls1.t1.cls2.t2.pf[,cls1,t1,cls2,t2,pf] <- apply(comlik[,colist,pf], 1, sum) / obslik
+            } 
+          }
+        }
+      }
+    }
+  }
+  post.cls1.t1.cls2.t2 <- apply(post.cls1.t1.cls2.t2.pf, c(1,2,3,4,5), sum) #collapse pf
+  post.cls.t <- apply(post.cls.t.pf, c(1,2,3), sum) #collapse pf (prob of each class at each time pt)
+  
+  
+  ## Score function ## -> same as in EM fn
+  score <- rep(NA, prop.length + eta.length + mu.length + rho.length)
+  if (ncov == 0){
+    prop.element <- rep(NA, npf)  
+    for (pf in 1:npf){
+      prop.element[pf] <- sum(post.pf[,pf]) / param$prop[pf]
+    }
+    const <- cbind(diag(1,npf-1),rep(-1,npf-1))    
+    score[1:(npf - 1)] <- const %*% prop.element
+  } else {
+    beta.element <- array(0,c(ncov+1, npf)) 
+    for (p in 1:(ncov + 1)){
+      for (pf in 1:npf){
+        beta.element[p,pf] <- sum( X[,p]*(post.pf[,pf] - prop[,pf]))  
+      } 
+    }  
+    for (pf in 2:npf){
+      score[index.beta(pf - 1)] <- beta.element[,pf]
+    }  
+  } 
+  eta.element <- array(NA,c(nlvc,nt,npf))
+  for (pf in 1:npf){
+    for (t in 1:nt){
+      for (cls in 1:nlvc){
+        eta.element[cls,t,pf] <- sum(post.cls.t.pf[,cls,t,pf]) / param$eta[cls,t,pf]
+      }
+    }
+  }  
+  for (t in 1:nt){
+    constr <- cbind(diag(1,nlvc-1),rep(-1,nlvc-1))
+    for (pf in 1:npf){
+      score[prop.length + index.eta(t,pf)] <- constr %*% matrix(eta.element[,t,pf], nlvc, 1)
+    }
+  }
+  mu.element <- array(0, c(P[1], nlvc, nt))
+  Y.imp <- Y
+  if (param$mu.time == FALSE){
+    for (t in 1:nt){
+      obs <- which(apply(is.na(Y[,,t,1]), 1, sum) != P[1])
+      for (cls in 1:nlvc){
+        if (P[1] == 1){ 
+          id <- which(is.na(Y[,1,t,1])) 
+          Y.imp[id,1,t,1] <- param$mu[1,cls,t]
+        } else {
+          Y.imp[,1:P[1],t,1] <- t(apply(Y[,1:P[1],t,1], 1, Emis, mu = param$mu[,cls,t], sigma= param$sigma[,,cls,t]))
+        }  
+        for (p in 1:P[1]){
+          tmp <- (Y.imp[obs,p,t,1] - param$mu[p,cls,t]) / param$sigma[p,p,cls,t]  
+          mu.element[p,cls,t] <- sum(post.cls.t[obs,cls,t] * tmp)
+        }
+        score[prop.length + eta.length + index.mu(cls,t)] <- mu.element[,cls,t]
+      }
+    }  
+  } else {
+    for (t in 1:nt){
+      obs <- which(apply(is.na(Y[,,t,1]), 1, sum) != P[1])
+      for (cls in 1:nlvc){
+        if (P[1] == 1){ 
+          id <- which(is.na(Y[,1,t,1])) 
+          Y.imp[id,1,t,1] <- param$mu[1,cls,t]
+        } else {
+          Y.imp[,1:P[1],t,1] <- t(apply(Y[,1:P[1],t,1], 1, Emis, mu = param$mu[,cls,t], sigma= param$sigma[,,cls,t]))
+        }
+        for (p in 1:P[1]){
+          tmp <- (Y.imp[obs,p,t,1] - param$mu[p,cls,t]) / param$sigma[p,p,cls,t]  
+          mu.element[p,cls,t] <- sum(post.cls.t[obs,cls,t] * tmp)
+        }
+      }
+    }  
+    for (t in 1:nt){
+      obs <- which(apply(is.na(Y[,,t,1]), 1, sum) != P[1])
+      for (cls in 1:nlvc){
+        if (P[1] > 1){ 
+          score[prop.length + eta.length + index.mu(cls,t)] <- apply(mu.element[,cls,], 1, sum)
+        } else {
+          score[prop.length + eta.length + index.mu(cls,t)] <- sum(mu.element[1,cls,])
+        }  
+      }
+    }  
+  }
+  rm(tmp)   
+  rho.element <- array(0, c(P[2], max(nrs), nlvc, nt))
+  for (t in 1:nt){
+    for (p in 1:(P[2])){
+      for (k in 1:nrs[p]){        
+        id1 <- is.na(Y[,p,t,2]) == FALSE
+        id2 <- Y[,p,t,2] == k
+        obs <- id1 & id2 
+        for (cls in 1:nlvc){
+          rho.element[p,k,cls,t] <- sum(post.cls.t[obs,cls,t]) / param$rho[p,k,cls,t]     
+        } 
+      }
+    }
+  } 
+  if (param$rho.time == TRUE){
+    rho.element <- apply(rho.element, c(1,2,3), sum)
+    for (cls in 1:nlvc){
+      for (p in 1:P[2]){
+        conmat <- cbind(diag(1,nrs[p]-1),rep(-1,nrs[p]-1))
+        score[prop.length + eta.length + mu.length + index.rho(p,cls,1)] <- conmat %*% matrix(rho.element[p,1:nrs[p],cls], nrs[p], 1)
+      }
+    }
+  } else {
+    for (t in 1:nt){
+      for (cls in 1:nlvc){
+        for (p in 1:P[2]){
+          conmat <- cbind(diag(1,nrs[p]-1),rep(-1,nrs[p]-1))
+          score[prop.length + eta.length + mu.length + index.rho(p,cls,t)] <- conmat %*% matrix(rho.element[p,1:nrs[p],cls,t], nrs[p], 1)
+        }   
+      }
+    }
+  }
+  
+  ################################### 
+  # Beginning of the Hessian matrix #
+  ################################### 
+  if (ncov > 0){
+    # Hessian matrix : beta-mu block #
+    beta.mu.element <- array(0, c(ncov + 1, npf, P[1], nlvc, nt))
+    for (pf in 1:npf){
+      for (q in 1:(ncov + 1)){
+        for (t in 1:nt){
+          for (cls in 1:nlvc){
+            invS <- ginv(param$sigma[,,cls,t])
+            obs <- which(apply(is.na(Y[,1:P[1],t,1]) == FALSE, 1, sum) == P[1])
+            tmp <- (Y[obs,1:P[1],t,1] - param$mu[1:P[1],cls,t]) %*% invS
+            tmp1 <- matrix(X[obs,q]*(post.cls.t.pf[obs,cls,t,pf] - post.pf[obs,pf]*post.cls.t[obs,cls,t]), ncol = 1) 
+            beta.mu.element[q, pf, ,cls, t] <- t(tmp) %*% tmp1           
+          }
+        }
+      }
+    }
+    beta.mu <- matrix(0, prop.length, mu.length)
+    if (param$mu.time == FALSE){
+      for (pf in 2:npf){
+        for (t in 1:nt){
+          for (cls in 1:nlvc){
+            beta.mu[index.beta(pf - 1), index.mu(cls,t)] <-  beta.mu.element[,pf,,cls,t]
+          }
+        }
+      }
+    } else {
+      for (pf in 2:npf){
+        for (cls in 1:nlvc){
+          beta.mu[index.beta(pf - 1), index.mu(cls,1)] <-  apply(beta.mu.element[,pf,,cls,], c(1,2), sum)
+        }
+      }
+    }
+    beta.beta.element <- array(0, c(ncov + 1, ncov + 1, npf - 1, npf - 1))
+    for (s in 1:(ncov + 1)){
+      for (q in 1:(ncov + 1)){
+        for (pf1 in 2:npf){ 
+          for (pf2 in 2:npf){ 
+            if (pf1 == pf2){
+              beta.beta.element[s, q, pf1 - 1, pf2 - 1] <- sum(X[,s]*X[,q]*(post.pf[,pf1]*(1 - post.pf[,pf2]) - prop[,pf1]*(1-prop[,pf2])))
+            } else {
+              beta.beta.element[s, q, pf1 - 1, pf2 - 1] <- sum(-X[,s]*X[,q]*(post.pf[,pf1]*post.pf[,pf2] - prop[,pf1]*prop[,pf2]))
+            }
+          }
+        }
+      }
+    }
+    beta.beta <- matrix(0, prop.length, prop.length)
+    for (pf1 in 2:npf){
+      for (pf2 in 2:npf){ 
+        beta.beta[index.beta(pf1 - 1), index.beta(pf2 - 1)] <- beta.beta.element[,,pf1 - 1,pf2 - 1]
+      }
+    }
+    
+    # Hessian matrix : beta-rho block #
+    beta.rho.element <- array(NA, c(ncov+1, npf - 1, P[2], max(nrs), nlvc, nt))
+    for (t in 1:nt){
+      for (q in 1:(ncov+1)){ 
+        for (pf in 2:npf){
+          for (cls in 1:nlvc){   
+            for (p in 1:P[2]){ 
+              for (k in 1:nrs[p]){ 
+                obs <- which(Y[,p,t,2] == k)
+                beta.rho.element[q, pf - 1, p, k, cls, t] <- sum(X[obs,q]*(post.cls.t.pf[obs,cls,t,pf] - post.pf[obs,pf]*post.cls.t[obs,cls,t])) / param$rho[p,k,cls,t]
+              }
+            }
+          }
+        }
+      }
+    }
+    beta.rho <- matrix(0,prop.length, rho.length)
+    for (pf in 2:npf){
+      for (cls in 1:nlvc){
+        for (p in 1:P[2]){
+          const <- cbind(diag(1,nrs[p]-1),rep(-1,nrs[p]-1)) 
+          if (param$rho.time == FALSE){
+            for (t in 1:nt){
+              beta.rho[index.beta(pf - 1), index.rho(p,cls,t)] <- beta.rho.element[,pf - 1,p,,cls,t] %*% t(const)     
+            }  
+          } else {
+            beta.rho[index.beta(pf - 1), index.rho(p,cls,1)] <- beta.rho.element[,pf - 1,p,,cls,t] %*% t(const)      
+          }
+        }
+      }
+    }
+    # Hessian matrix : beta-eta block #
+    beta.eta.element <- array(0, c(ncov+1, npf - 1, nlvc, nt, npf))
+    for (q in 1:(ncov+1)){
+      for (t in 1:nt){
+        for (cls in 1:nlvc){
+          for (pf1 in 2:npf){
+            for (pf2 in 1:npf){
+              if (pf1 == pf2){       
+                beta.eta.element[q, pf1 - 1, cls, t, pf2] <- sum(X[,q]*post.cls.t.pf[,cls,t,pf1]*(1 - post.pf[,pf1])) / param$eta[cls,t,pf2] 
+              } else {
+                beta.eta.element[q, pf1 - 1, cls, t, pf2] <- sum(-X[,q]*post.cls.t.pf[,cls,t,pf2]*post.pf[,pf1]) / param$eta[cls,t,pf2] 
+              }
+            }
+          }
+        }
+      }
+    }
+    beta.eta <- matrix(0, prop.length, eta.length)   
+    for (t in 1:nt){
+      for (pf1 in 2:npf){
+        for (pf2 in 1:npf){ 
+          const.2 <- cbind(diag(1,nlvc - 1),rep(-1,nlvc - 1))
+          tmp <- beta.eta.element[,pf1 - 1,,t,pf2] %*% t(const.2)
+          beta.eta[index.beta(pf1 - 1), index.eta(t,pf2)] <- tmp
+        }
+      }
+    }
+  } else {
+    # Hessian matrix : gamma-mu block #
+    gamma.mu.element <- array(0, c(npf, P[1], nlvc, nt))
+    for (pf in 1:npf){
+      for (t in 1:nt){
+        for (cls in 1:nlvc){
+          invS <- ginv(param$sigma[,,cls,t])
+          obs <- which(apply(is.na(Y[,1:P[1],t,1]) == FALSE, 1, sum) == P[1])
+          tmp <- (Y[obs,1:P[1],t,1] - param$mu[1:P[1],cls,t]) %*% invS
+          tmp1 <- matrix(post.cls.t.pf[obs,cls,t,pf] - post.pf[obs,pf]*post.cls.t[obs,cls,t], ncol = 1) 
+          gamma.mu.element[pf, ,cls, t] <- t(tmp) %*% tmp1           
+        }
+      }
+    }
+    gamma.mu <- matrix(NA, prop.length, mu.length)
+    if (param$mu.time == FALSE){
+      for (t in 1:nt){
+        for (cls in 1:nlvc){
+          gamma.mu[1:(npf-1), index.mu(cls,t)] <- gamma.mu.element[pf, ,cls, t]
+        }
+      }
+    } else {
+      for (cls in 1:nlvc){
+        gamma.mu[1:(npf-1), index.mu(cls,1)] <- apply(gamma.mu.element[pf,,cls,], 1, sum)
+      }
+    }
+    
+    # Hessian matrix : gamma-gamma block #
+    gamma.gamma.element <- array(0, c(npf, npf))
+    for (pf1 in 1:npf){
+      for (pf2 in 1:npf){
+        gamma.gamma.element[pf1, pf2] <- sum(-post.pf[,pf1]*post.pf[,pf2]) / (param$prop[pf1]*param$prop[pf2])
+      }
+    }
+    constr <- cbind(diag(1, npf - 1), rep(-1, npf - 1))
+    gamma.gamma <- constr %*% gamma.gamma.element %*% t(constr)
+    
+    gamma.eta.element <- array(0, c(npf, nlvc, nt, npf)) 
+    for (pf1 in 1:npf){   
+      for (cls in 1:nlvc){     
+        for (t in 1:nt){
+          for (pf2 in 1:npf){
+            if (pf1 == pf2){ 
+              gamma.eta.element[pf1, cls, t, pf2] <- sum(post.cls.t.pf[,cls,t,pf2]*(1 - post.pf[,pf1]) / (param$prop[pf1]*param$eta[cls,t,pf2]))
+            } else {
+              gamma.eta.element[pf1, cls, t, pf2] <- sum(-post.cls.t.pf[,cls,t,pf2]*post.pf[,pf1] / (param$prop[pf1]*param$eta[cls,t,pf2]))
+            }
+          }
+        }
+      }
+    } 
+    gamma.eta <- matrix(0, prop.length, eta.length)
+    for (pf1 in 1:npf){   
+      for (t in 1:nt){
+        for (pf2 in 1:npf){
+          constr.1 <- cbind(diag(1, npf - 1), rep(-1, npf - 1)) 
+          constr.2 <- cbind(diag(1, nlvc - 1), rep(-1, nlvc - 1))   
+          gamma.eta[index.prop, index.eta(t, pf2)] <- constr.1 %*% gamma.eta.element[,,t,pf2] %*% t(constr.2)       
+        }
+      }
+    } 
+    gamma.rho.element <- array(0, c(npf, P[2], max(nrs), nlvc, nt)) 
+    for (pf in 1:npf){
+      for (t in 1:nt){
+        for (cls in 1:nlvc){     
+          for (p in 1:P[2]){
+            for (k in 1:nrs[p]){
+              obs <- which(Y[,p,t,2] == k)
+              gamma.rho.element[pf, p, k, cls, t] <- sum(post.cls.t.pf[obs,cls,t,pf] - post.pf[obs,pf]*post.cls.t[obs,cls,t]) / (param$prop[pf]*param$rho[p,k,cls,t])
+            }
+          }
+        }
+      }
+    } 
+    gamma.rho <- matrix(0, prop.length, rho.length)
+    consta.1 <- cbind(diag(1, npf - 1), rep(-1, npf - 1)) 
+    if (param$rho.time == FALSE){
+      for (t in 1:nt){
+        for (cls in 1:nlvc){     
+          for (p in 1:P[2]){
+            consta.2 <- cbind(diag(1, nrs[p] - 1), rep(-1, nrs[p] - 1)) 
+            gamma.rho[index.prop, index.rho(p,cls,t)] <- consta.1 %*% gamma.rho.element[,p,1:nrs[p],cls,t] %*% t(consta.2)
+          }
+        }
+      }
+    } else {
+      for (cls in 1:nlvc){     
+        for (p in 1:P[2]){
+          consta.2 <- cbind(diag(1, nrs[p] - 1), rep(-1, nrs[p] - 1)) 
+          gamma.rho[index.prop, index.rho(p,cls,1)] <- consta.1 %*% apply(gamma.rho.element[,p,1:nrs[p],cls,], c(1,2), sum) %*% t(consta.2)
+        }
+      }
+    } 
+  }
+  
+  # Hessian matrix : mu-mu block ### HERER ###
+  mu.mu.element <- array(0, c(P[1], nlvc, nt, P[1], nlvc, nt))
+  for (t1 in 1:nt){
+    for (t2 in 1:nt){
+      if (t1 == t2){
+        for (cls1 in 1:nlvc){
+          for (cls2 in 1:nlvc){
+            if (cls1 == cls2){
+              for (p1 in 1:P[1]){
+                for (p2 in 1:P[1]){
+                  obs <- which(is.na(Y[,p1,t1,1]) == FALSE & is.na(Y[,p2,t2,1]) == FALSE)
+                  if (p1 == p2){
+                    mu.mu.element[p1,cls1,t1,p2,cls2,t2] <- sum(post.cls.t[obs,cls1,t1]*(1 - post.cls.t[obs,cls2,t2])*(Y[obs,p1,t1,1]-param$mu[p1,cls1,t1])*(Y[obs,p2,t2,1]-param$mu[p2,cls2,t2])) / (param$sigma[p1,p1,cls1,t1]*param$sigma[p2,p2,cls2,t2]) - sum(post.cls.t[obs,cls1,t1])/param$sigma[p1,p1,cls1,t1]    
+                  } else {
+                    mu.mu.element[p1,cls1,t1,p2,cls2,t2] <- sum(-post.cls.t[obs,cls1,t1]*post.cls.t[obs,cls2,t2]*(Y[obs,p1,t1,1]-param$mu[p1,cls1,t1])*(Y[obs,p2,t2,1]-param$mu[p2,cls2,t2])) / (param$sigma[p1,p1,cls1,t1]*param$sigma[p2,p2,cls2,t2])    
+                  }
+                }
+              }
+            } else {
+              for (p1 in 1:P[1]){
+                for (p2 in 1:P[1]){
+                  obs <- which(is.na(Y[,p1,t1,1]) == FALSE & is.na(Y[,p2,t2,1]) == FALSE)
+                  mu.mu.element[p1,cls1,t1,p2,cls2,t2] <- sum(-post.cls.t[obs,cls1,t1]*post.cls.t[obs,cls2,t2]*(Y[obs,p1,t1,1]-param$mu[p1,cls1,t1])*(Y[obs,p2,t2,1]-param$mu[p2,cls2,t2])) / (param$sigma[p1,p1,cls1,t1]*param$sigma[p2,p2,cls2,t2])    
+                }
+              }
+            }
+          }
+        }
+      } else {
+        for (cls1 in 1:nlvc){
+          for (cls2 in 1:nlvc){
+            for (p1 in 1:P[1]){
+              for (p2 in 1:P[1]){
+                obs <- which(is.na(Y[,p1,t1,1]) == FALSE & is.na(Y[,p2,t2,1]) == FALSE)
+                mu.mu.element[p1,cls1,t1,p2,cls2,t2] <- sum((post.cls1.t1.cls2.t2[obs,cls1,t1,cls2,t2] - post.cls.t[obs,cls1,t1]*post.cls.t[obs,cls2,t2])*(Y[obs,p1,t1,1]-param$mu[p1,cls1,t1])*(Y[obs,p2,t2,1]-param$mu[p2,cls2,t2])) / (param$sigma[p1,p1,cls1,t1]*param$sigma[p2,p2,cls2,t2])    
+              }
+            }
+          }
+        }
+      } 
+    }
+  } 
+  mu.mu <- matrix(NA, mu.length, mu.length)
+  if (param$mu.time == FALSE){
+    for (t1 in 1:nt){
+      for (t2 in 1:nt){
+        for (cls1 in 1:nlvc){
+          for (cls2 in 1:nlvc){
+            mu.mu[index.mu(cls1,t1), index.mu(cls2,t2)] <- mu.mu.element[,cls1,t1,,cls2,t2]
+          }
+        }
+      }
+    }
+  } else {        
+    for (cls1 in 1:nlvc){
+      for (cls2 in 1:nlvc){
+        mu.mu[index.mu(cls1,1), index.mu(cls2,1)] <- apply(mu.mu.element[,cls1,,,cls2,], c(1,3), sum)
+      }
+    }
+  }
+  
+  # Hessian matrix : rho-mu block #
+  rho.mu.element <- array(0, c(P[2], max(nrs), nlvc, nt, P[1], nlvc, nt))
+  for (t1 in 1:nt){
+    for (t2 in 1:nt){
+      for (cls2 in 1:nlvc){
+        for (cls1 in 1:nlvc){ 
+          if (cls1 == cls2 & t1 == t2){
+            for (p2 in 1:P[1]){
+              for (p1 in 1:P[2]){
+                for (k in 1:nrs[p2]){ 
+                  obs <- which(is.na(Y[,p2,t2,1]) == FALSE, Y[,p1,t1,2] == k) 
+                  rho.mu.element[p1,k,cls1,t1,p2,cls2,t2] <- sum( post.cls.t[obs,cls1,t1]*(1 - post.cls.t[obs,cls2,t2])*(Y[obs,p2,t2,1]-param$mu[p2,cls2,t2])) / (param$rho[p1,k,cls1,t1]*param$sigma[p2,p2,cls2,t2])
+                }
+              }
+            }
+          } else if (cls1 != cls2 & t1 == t2){
+            for (p2 in 1:P[1]){
+              for (p1 in 1:P[2]){
+                for (k in 1:nrs[p2]){ 
+                  obs <- which(is.na(Y[,p2,t2,1]) == FALSE, Y[,p1,t1,2] == k) 
+                  rho.mu.element[p1,k,cls1,t1,p2,cls2,t2] <- sum( -post.cls.t[obs,cls1,t1]*post.cls.t[obs,cls2,t2]*(Y[obs,p2,t2,1]-param$mu[p2,cls2,t2]) ) / (param$rho[p1,k,cls1,t1]*param$sigma[p2,p2,cls2,t2])
+                }
+              }
+            }
+          } else {
+            for (p2 in 1:P[1]){
+              for (p1 in 1:P[2]){
+                for (k in 1:nrs[p2]){ 
+                  obs <- which(is.na(Y[,p2,t2,1]) == FALSE, Y[,p1,t1,2] == k) 
+                  rho.mu.element[p1,k,cls1,t1,p2,cls2,t2] <- sum( (post.cls1.t1.cls2.t2[obs,cls1,t1,cls2,t2] - post.cls.t[obs,cls1,t1]*post.cls.t[obs,cls2,t2])*(Y[obs,p2,t2,1]-param$mu[p2,cls2,t2]) ) / (param$rho[p1,k,cls1,t1]*param$sigma[p2,p2,cls2,t2])
+                }
+              }
+            }
+          }
+        }          
+      }
+    }
+  }
+  rho.mu <- matrix(0, rho.length, mu.length)
+  if (param$rho.time == FALSE & param$mu.time == FALSE){
+    for (t1 in 1:nt){
+      for (t2 in 1:nt){
+        for (cls2 in 1:nlvc){
+          for (cls1 in 1:nlvc){ 
+            for (p in 1:P[2]){    
+              const <- cbind(diag(1, nrs[p]-1), rep(-1, nrs[p]-1))
+              rho.mu[index.rho(p, cls1, t1), index.mu(cls2,t2)] <- const %*% rho.mu.element[p,1:nrs[p],cls1,t1,,cls2,t2]
+            }
+          }
+        }
+      }
+    }
+  } else if (param$rho.time == FALSE & param$mu.time == TRUE){
+    for (t1 in 1:nt){
+      for (cls2 in 1:nlvc){
+        for (cls1 in 1:nlvc){ 
+          for (p in 1:P[2]){    
+            const <- cbind(diag(1, nrs[p]-1), rep(-1, nrs[p]-1))
+            rho.mu[index.rho(p, cls1, t1), index.mu(cls2,1)] <- const %*% apply(rho.mu.element[p,1:nrs[p],cls1,t1,,cls2,], c(1,2), sum)
+          }
+        }
+      }
+    }
+  } else if (param$rho.time == TRUE & param$mu.time == FALSE){
+    for (t2 in 1:nt){
+      for (cls2 in 1:nlvc){
+        for (cls1 in 1:nlvc){ 
+          for (p in 1:P[2]){    
+            const <- cbind(diag(1, nrs[p]-1), rep(-1, nrs[p]-1))
+            rho.mu[index.rho(p, cls1, 1), index.mu(cls2,t2)] <- const %*% apply(rho.mu.element[p,1:nrs[p],cls1,,,cls2,t2], c(1,3), sum)
+          }
+        }
+      }
+    }
+  } else {
+    for (cls2 in 1:nlvc){
+      for (cls1 in 1:nlvc){ 
+        for (p in 1:P[2]){    
+          const <- cbind(diag(1, nrs[p]-1), rep(-1, nrs[p]-1))
+          rho.mu[index.rho(p, cls1, 1), index.mu(cls2,1)] <- const %*% apply(rho.mu.element[p,1:nrs[p],cls1,,,cls2,], c(1,3), sum)
+        }
+      }
+    }
+  }  
+  eta.mu.element <- array(0, c(nlvc, nt, npf, P[1], nlvc, nt))
+  for (pf in 1:npf){
+    for (t1 in 1:nt){
+      for (t2 in 1:nt){
+        for (p in 1:P[1]){
+          obs <- which(is.na(Y[,p,t2,1]) == FALSE) 
+          for (cls1 in 1:nlvc){
+            for (cls2 in 1:nlvc){
+              if (cls1 == cls2 & t1 == t2){
+                eta.mu.element[cls1,t1,pf,p,cls2,t2] <- sum( post.cls.t.pf[obs,cls1,t1,pf]*(1 - post.cls.t[obs,cls2,t2])*(Y[obs,p,t2,1] - param$mu[p,cls2,t2]) ) / (param$sigma[p,p,cls2,t2]*param$eta[cls1,t1,pf])
+              } else if (cls1 != cls2 & t1 == t2){
+                eta.mu.element[cls1,t1,pf,p,cls2,t2] <- sum( -post.cls.t.pf[obs,cls1,t1,pf]*post.cls.t[obs,cls2,t2]*(Y[obs,p,t2,1] - param$mu[p,cls2,t2]) ) / (param$sigma[p,p,cls2,t2]*param$eta[cls1,t1,pf])
+              } else {
+                eta.mu.element[cls1,t1,pf,p,cls2,t2] <- sum( (post.cls1.t1.cls2.t2.pf[obs,cls1,t1,cls2,t2,pf]-post.cls.t.pf[obs,cls1,t1,pf]*post.cls.t[obs,cls2,t2])*(Y[obs,p,t2,1] - param$mu[p,cls2,t2]) ) / (param$sigma[p,p,cls2,t2]*param$eta[cls1,t1,pf])
+              } 
+            }
+          }
+        }          
+      }
+    }
+  }
+  eta.mu <- matrix(0, eta.length, mu.length)
+  constr <- cbind(diag(1, nlvc-1), rep(-1, nlvc - 1))
+  for (pf in 1:npf){
+    for (t1 in 1:nt){
+      for (t2 in 1:nt){
+        for (cls2 in 1:nlvc){
+          if (param$rho.time == FALSE){
+            eta.mu[index.eta(t1,pf), index.mu(cls2,t2)] <- constr %*% eta.mu.element[,t1,pf,,cls2,t2] 
+          } else {
+            eta.mu[index.eta(t1,pf), index.mu(cls2,1)] <- constr %*% apply(eta.mu.element[,t1,pf,,cls2,], c(1,2), sum) 
+          }
+        }
+      }
+    }
+  }
+  
+  # Hessian matrix : eta-eta block # 
+  eta.eta.element <- array(NA, c(nlvc, nlvc, nt, nt, npf, npf))
+  for (t1 in 1:nt){
+    for (t2 in 1:nt){
+      if (t1 == t2){
+        for (cls1 in 1:nlvc){
+          for (cls2 in 1:nlvc){
+            for (pf1 in 1:npf){
+              for (pf2 in 1:npf){
+                eta.eta.element[cls1,cls2,t1,t2,pf1,pf2] <- sum( -post.cls.t.pf[,cls1,t1,pf1]*post.cls.t.pf[,cls2,t2,pf2] ) / (param$eta[cls1,t1,pf1]*param$eta[cls2,t2,pf2]) 
+              }
+            }
+          } 
+        }
+      } else {
+        for (cls1 in 1:nlvc){
+          for (cls2 in 1:nlvc){
+            for (pf1 in 1:npf){
+              for (pf2 in 1:npf){
+                if (pf1 == pf2){
+                  eta.eta.element[cls1,cls2,t1,t2,pf1,pf2] <- sum( -post.cls1.t1.cls2.t2.pf[,cls1,t1,cls2,t2,pf1]*post.cls.t.pf[,cls2,t2,pf2] ) / (param$eta[cls1,t1,pf1]*param$eta[cls2,t2,pf2]) 
+                } else {
+                  eta.eta.element[cls1,cls2,t1,t2,pf1,pf2] <- sum( -post.cls.t.pf[,cls1,t1,pf1]*post.cls.t.pf[,cls2,t2,pf2] )/ (param$eta[cls1,t1,pf1]*param$eta[cls2,t2,pf2])
+                }
+              }
+            }
+          } 
+        } 
+      }
+    }
+  }
+  eta.eta <- matrix(NA, eta.length, eta.length)
+  const.1 <- cbind(diag(1, nlvc-1), rep(-1, nlvc-1))
+  for (t1 in 1:nt){
+    for (t2 in 1:nt){
+      for (pf1 in 1:npf){
+        for (pf2 in 1:npf){
+          eta.eta[index.eta(t1, pf1), index.eta(t2, pf2)] <- const.1 %*% eta.eta.element[,,t1,t2,pf1,pf2] %*% t(const.1)
+        }
+      }
+    }
+  }
+  eta.rho.element <- array(0, c(nlvc, nt, npf, P[2], max(nrs), nlvc, nt))  
+  for (pf in 1:npf){
+    for (t1 in 1:nt){
+      for (t2 in 1:nt){
+        if (t1 == t2){
+          for (p in 1:P[2]){
+            for (k in 1:nrs[p]){
+              obs <- which(Y[,p,t,2] == k)
+              for (cls1 in 1:nlvc){
+                for (cls2 in 1:nlvc){
+                  if (cls1 == cls2){
+                    eta.rho.element[cls1,t1,pf,p,k,cls2,t2] <- sum( post.cls.t.pf[obs,cls1,t1,pf]*(1 - post.cls.t[obs,cls2,t2]) ) / (param$eta[cls1,t1,pf]*param$rho[p,k,cls2,t2]) 
+                  } else {
+                    eta.rho.element[cls1,t1,pf,p,k,cls2,t2] <- sum( -post.cls.t.pf[obs,cls1,t1,pf]*post.cls.t[obs,cls2,t2] ) / (param$eta[cls1,t1,pf]*param$rho[p,k,cls2,t2]) 
+                  }
+                }
+              }
+            }
+          }
+        } else {
+          for (p in 1:P[2]){
+            for (k in 1:nrs[p]){
+              obs <- which(Y[,p,t,2] == k)
+              for (cls1 in 1:nlvc){
+                for (cls2 in 1:nlvc){
+                  eta.rho.element[cls1,t1,pf,p,k,cls2,t2] <- sum(post.cls1.t1.cls2.t2.pf[obs,cls1,t1,cls2,t2,pf] - post.cls.t.pf[obs,cls1,t1,pf]*post.cls.t[obs,cls2,t2]) / (param$eta[cls1,t1,pf]*param$rho[p,k,cls2,t2]) 
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  eta.rho <- matrix(NA, eta.length, rho.length) 
+  const.1 <- cbind(diag(1, nlvc-1), rep(-1, nlvc-1))
+  if (param$rho.time == FALSE){
+    for (pf in 1:npf){
+      for (t1 in 1:nt){
+        for (t2 in 1:nt){
+          for (cls in 1:nlvc){
+            for (p in 1:P[2]){
+              const.2 <- cbind(diag(1, nrs[p]-1), rep(-1, nrs[p]-1))
+              eta.rho[index.eta(t1,pf), index.rho(p,cls,t2)] <- const.1 %*% eta.rho.element[,t1,pf,p,1:nrs[p],cls2,t2] %*% t(const.2)
+            }
+          }
+        }
+      }
+    }  
+  } else {
+    for (pf in 1:npf){
+      for (t1 in 1:nt){
+        for (cls in 1:nlvc){
+          for (p in 1:P[2]){
+            const.2 <- cbind(diag(1, nrs[p]-1), rep(-1, nrs[p]-1))
+            eta.rho[index.eta(t1,pf), index.rho(p,cls,1)] <- const.1 %*% apply(eta.rho.element[,t1,pf,p,1:nrs[p],cls2,], c(1,2), sum) %*% t(const.2)
+          }
+        }
+      }
+    }  
+  }
+  
+  ## Hessian matrix: Rho-Rho block ##		
+  rho.rho.element <- array(NA,c(P[2],max(nrs),nlvc,nt,P[2],max(nrs),nlvc,nt))
+  for (t1 in 1:nt){
+    for (t2 in 1:nt){ 
+      if (t1 == t2){
+        for (cls1 in 1:nlvc){
+          for (cls2 in 1:nlvc){
+            for (p1 in 1:P[2]){
+              for (p2 in 1:P[2]){
+                for (k1 in 1:nrs[p1]){
+                  for (k2 in 1:nrs[p2]){
+                    obs <- which(Y[,p1,t1,2] == k1 & Y[,p2,t2,2] == k2)
+                    if (cls1 == cls2){
+                      if (p1 == p2){
+                        rho.rho.element[p1,k1,cls1,t1,p2,k2,cls2,t2] <- sum( -post.cls.t[obs,cls1,t1]*post.cls.t[obs,cls2,t2]) / (param$rho[p1,k1,cls1,t1]*param$rho[p2,k2,cls2,t2])
+                      } else {
+                        rho.rho.element[p1,k1,cls1,t1,p2,k2,cls2,t2] <- sum( post.cls.t[obs,cls1,t1]*(1 - post.cls.t[obs,cls2,t2])) / (param$rho[p1,k1,cls1,t1]*param$rho[p2,k2,cls2,t2])
+                      }
+                    } else {
+                      rho.rho.element[p1,k1,cls1,t1,p2,k2,cls2,t2] <- sum( -post.cls.t[obs,cls1,t1]*post.cls.t[obs,cls2,t2]) / (param$rho[p1,k1,cls1,t1]*param$rho[p2,k2,cls2,t2])
+                    } 
+                  }
+                }
+              }
+            }
+          }
+        }
+      } else {
+        for (cls1 in 1:nlvc){
+          for (cls2 in 1:nlvc){
+            for (p1 in 1:P[2]){
+              for (p2 in 1:P[2]){
+                for (k1 in 1:nrs[p1]){
+                  for (k2 in 1:nrs[p2]){
+                    obs <- which(Y[,p1,t1,2] == k1 & Y[,p2,t2,2] == k2)
+                    rho.rho.element[p1,k1,cls1,t1,p2,k2,cls2,t2] <- sum( post.cls1.t1.cls2.t2.pf[obs,cls1,t1,cls2,t2,pf] - post.cls.t.pf[obs,cls1,t1,pf]*post.cls.t[obs,cls2,t2] ) / (param$rho[p1,k1,cls1,t1]*param$rho[p2,k2,cls2,t2]) 
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }  
+  }
+  rho.rho <- matrix(NA, rho.length, rho.length)
+  if (param$rho.time == FALSE){
+    for (t1 in 1:nt){
+      for (t2 in 1:nt){
+        for (p1 in 1:P[2]){     
+          for (p2 in 1:P[2]){
+            const.1 <- cbind(diag(1,nrs[p1]-1),rep(-1,nrs[p1]-1))
+            const.2 <- cbind(diag(1,nrs[p2]-1),rep(-1,nrs[p2]-1))
+            for (cls1 in 1:nlvc){
+              for (cls2 in 1:nlvc){
+                rho.rho[index.rho(p1,cls1,t1), index.rho(p2,cls2,t2)] <- const.1 %*% rho.rho.element[p1,1:nrs[p1],cls1,t1,p2,1:nrs[p2],cls2,t2] %*% t(const.2)         
+              }
+            } 
+          }
+        }
+      }
+    }
+  } else {
+    for (p1 in 1:P[2]){     
+      for (p2 in 1:P[2]){
+        const.1 <- cbind(diag(1,nrs[p1]-1),rep(-1,nrs[p1]-1))
+        const.2 <- cbind(diag(1,nrs[p2]-1),rep(-1,nrs[p2]-1))
+        for (cls1 in 1:nlvc){
+          for (cls2 in 1:nlvc){
+            rho.rho[index.rho(p1,cls1,1), index.rho(p2,cls2,1)] <- const.1 %*% apply(rho.rho.element[p1,1:nrs[p1],cls1,,p2,1:nrs[p2],cls2,], c(1,3), sum) %*% t(const.2)         
+          }
+        }
+      }
+    }
+  }
+  output <- list()
+  output$score <- score
+  if (ncov == 0){
+    output$Hessian <- rbind(cbind(gamma.gamma, gamma.eta, gamma.mu, gamma.rho),
+                            cbind(t(gamma.eta), eta.eta, eta.mu, eta.rho),
+                            cbind(t(gamma.mu), t(eta.mu), mu.mu, t(rho.mu)),
+                            cbind(t(gamma.rho), t(eta.rho), rho.mu, rho.rho))
+  } else {
+    output$Hessian <- rbind(cbind(beta.beta, beta.eta, beta.mu, beta.rho),
+                            cbind(t(beta.eta), eta.eta, eta.mu, eta.rho),
+                            cbind(t(beta.mu), t(eta.mu), mu.mu, t(rho.mu)),
+                            cbind(t(beta.rho), t(eta.rho), rho.mu, rho.rho))
+  }
+  return(output)
+}
+
+MixLCPA.coverage <- function(N, param, max.iter = 100, nrep = 250, seed = 0){
+  N <- N
+  param <- param
+  max.iter <- max.iter
+  nrep <- nrep
+  if (is.null(param$beta) == TRUE){
+    ncov <- 0
+  } else {
+    ncov <- dim(param$beta)[1] - 1
+    index.beta <- function(pf){
+      pf <- pf
+      tt <- 1:(ncov + 1) 
+      pf.effect <- (ncov + 1) * (pf - 1)
+      value <- tt + pf.effect
+      return(value)  
+    }
+  }
+  P <- c(dim(param$mu)[1],dim(param$rho)[1])
+  nlvc <- dim(param$rho)[3] 
+  nt <- dim(param$mu)[3]
+  if (is.na(nt) == TRUE){
+    nt <- 1
+  } 
+  npf <- length(param$prop)
+  mean <- param$mu
+  sigma <- param$sigma 
+  if (param$rho.time == TRUE){
+    rho.length <- sum(nrs - 1) * nlvc
+  } else { 
+    rho.length <- sum(nrs - 1) * nt * nlvc
+  } 
+  if (param$mu.time == TRUE){
+    mu.length <- dim(param$mu)[1]*nlvc
+  } else { 
+    mu.length <- dim(param$mu)[1]*nlvc * nt
+  } 
+  if (param$sigma.time == TRUE){
+    sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2
+  } else { 
+    sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 * nt
+  } 
+  if (is.null(param$beta) == TRUE){
+    prop.length <- npf - 1
+  } else {
+    prop.length <- (ncov + 1) * (npf - 1) 
+  }
+  if (is.null(param$alpha) == TRUE){
+    eta.length <- (nlvc - 1) * nt * npf
+  } else {
+    eta.length <- (ncovt + 1) * (nlvc - 1) * nt * npf
+  }  
+  num.param <- prop.length + eta.length + mu.length + rho.length
+  param.mat <- coverage.mat <- matrix(0, nrep, num.param)
+  
+  # Index fuctions 
+  index.prop <- 1:(npf-1) 
+  index.mu <- function(cls,t){
+    t <- t 
+    cls <- cls
+    tt <- 1:P[1]
+    cls.effect <- P[1] * (cls - 1)
+    time.effect <- P[1] * nlvc * (t-1)
+    value <- tt + cls.effect + time.effect
+    return(value) 
+  }
+  index.sigma <- function(cls,t){
+    t <- t 
+    cls <- cls
+    tt <- 1:(P[1]*P[1])
+    cls.effect <- P[1] * P[1] * (cls - 1)
+    time.effect <- P[1] * P[1] * nlvc * (t-1)
+    value <- tt + cls.effect + time.effect
+    return(value)
+  }
+  index.rho <- function(p,cls,t){
+    t <- t 
+    p <- p
+    cls.effect <- P[2] * (cls - 1)
+    t.effect <- P[2] * nlvc * (t - 1)
+    p.effect <- 1:(nrs[p]-1)
+    value <- p.effect + t.effect + cls.effect
+    return(value)
+  }
+  index.eta <- function(t,pf){
+    t <- t 
+    pf <- pf
+    cls.effect <- 1:(nlvc - 1) 
+    time.effect <- (nlvc - 1) * (t - 1)
+    pf.effect <- (nlvc - 1) * nt * (pf - 1)
+    value <- cls.effect + pf.effect + time.effect
+    return(value)
+  }
+  index.alpha <- function(cls,pf){
+    pf <- pf 
+    cls <- cls
+    tt <- 1:(ncovt + 1) 
+    cls.effect <- (ncovt + 1) * (cls - 1)
+    pf.effect <- (ncovt + 1) * (nlvc - 1) * (pf - 1)
+    value <- tt + cls.effect + pf.effect
+    return(value)
+  }
+  param.invert <- function(param){
+    if (is.null(param$beta) == TRUE){
+      ncov <- 0
+    } else {
+      ncov <- dim(param$beta)[1] - 1
+      index.beta <- function(pf){
+        pf <- pf
+        tt <- 1:(ncov + 1) 
+        pf.effect <- (ncov + 1) * (pf - 1)
+        value <- tt + pf.effect
+        return(value)  
+      }
+    } 
+    param <- param
+    P <- c(dim(param$mu)[1],dim(param$rho)[1])
+    nlvc <- dim(param$rho)[3] 
+    nt <- dim(param$mu)[3]
+    if (is.na(nt) == TRUE){
+      nt <- 1
+    } 
+    npf <- length(param$prop)
+    mean <- param$mu
+    sigma <- param$sigma 
+    if (param$rho.time == TRUE){
+      rho.length <- sum(nrs - 1) * nlvc
+    } else { 
+      rho.length <- sum(nrs - 1) * nt * nlvc
+    } 
+    if (param$mu.time == TRUE){
+      mu.length <- dim(param$mu)[1]*nlvc
+    } else { 
+      mu.length <- dim(param$mu)[1]*nlvc * nt
+    } 
+    if (param$sigma.time == TRUE){
+      sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2
+    } else { 
+      sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 * nt
+    } 
+    if (is.null(param$beta) == TRUE){
+      prop.length <- npf - 1
+    } else {
+      prop.length <- (ncov + 1) * (npf - 1) 
+    }
+    if (is.null(param$alpha) == TRUE){
+      eta.length <- (nlvc - 1) * nt * npf
+    } else {
+      eta.length <- (ncovt + 1) * (nlvc - 1) * nt * npf
+    }  
+    num.param <- prop.length + eta.length + mu.length + rho.length
+    theta <- rep(NA, num.param)
+    if (is.null(param$beta) == TRUE){
+      theta[index.prop] <- param$prop[2:npf]
+    } else {
+      for (pf in 2:npf){
+        theta[index.beta(pf - 1)] <- param$beta[,pf]
+      }
+    }
+    for (pf in 1:npf){
+      for (t in 1:nt){
+        theta[prop.length + index.eta(t,pf)] <- param$eta[1:(nlvc-1),t,pf] 
+      } 
+    }
+    if (param$mu.time == FALSE){
+      for (t in 1:nt){
+        for (p in 1:P[1]){
+          for (cls in 1:nlvc){
+            theta[prop.length + eta.length + index.mu(cls,t)] <- param$mu[,cls,t]
+          } 
+        }
+      } 
+    } else {
+      for (p in 1:P[1]){
+        for (cls in 1:nlvc){
+          theta[prop.length + eta.length + index.mu(cls,1)] <- param$mu[,cls,1]
+        }   
+      }
+    }
+    if (param$rho.time == FALSE){
+      for (t in 1:nt){
+        for (p in 1:P[2]){
+          for (cls in 1:nlvc){
+            theta[prop.length + eta.length + mu.length + index.rho(p,cls,t)] <- param$rho[p,1:(nrs[p]-1),cls,t]  
+          } 
+        }
+      } 
+    } else {
+      for (p in 1:P[2]){
+        for (cls in 1:nlvc){
+          theta[prop.length + eta.length + mu.length + index.rho(p,cls,1)] <- param$rho[p,1:(nrs[p]-1),cls,1]  
+        } 
+      }
+    }
+    return(theta)
+  }
+  true.val <- param.invert(param)
+  rep <- 1
+  seed  <- seed
+  while (rep != nrep + 1){
+    cat(rep,'th coverage calculation starts','\n')
+    set.seed(rep + seed)
+    dat <- MixLCPA.generate.data(N, X = NULL, Xt = NULL, param)
+    Y <- dat$Y
+    Xind <- dat$X
+    for (t in 1:nt){
+      for (p in 1){
+        id <- sample(1:N, N/5, replace = FALSE)
+        Y[id,p,t,1] <- NA
+        id <- sample(1:N, N/5, replace = FALSE)
+        Y[id,p,t,2] <- NA
+      }
+    } 
+    tmp1 <- MixLCPA.EM.iteration(Y, X = Xind, Xt = NULL, param, max.iter)
+    tmp <- MixLCPA.Hessian(Y, X = Xind, tmp1$param) 
+    if (singularity(-tmp$Hessian) == FALSE & tmp1$singular == FALSE){
+      S <- solve(-tmp$Hessian)
+      se <- sqrt(diag(S))
+      param.mat[rep,] <- param.invert(tmp1$param)
+      coverage.mat[rep,] <- abs(param.mat[rep,] - true.val)/se <= 1.96
+      cat('Success!!','\n')
+      rep <- rep + 1
+    } else {
+      cat('Coverage calculation at', rep,'th sample fail','\n')
+      seed <- seed + 1
+    }
+  }
+  output <- list()
+  output$coverage <- apply(coverage.mat, 2, mean) 
+  output$SD <- sqrt(apply(param.mat, 2, var))
+  output$RMSE <- sqrt(apply((param.mat - true.val)^2, 2, mean))
+  output$Sbias <- (apply(param.mat, 2, mean) - true.val) / output$SD
+  output$RRMSE <- output$RMSE / apply(param.mat, 2, mean) 
+  return(output)
+}
+
