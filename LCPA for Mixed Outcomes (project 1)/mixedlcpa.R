@@ -955,7 +955,8 @@ MixLCPA.EM.iteration <- function(Y, X, Xt, param, max.iter = 100){
   dif <- 1
   loglik <- 0
   new.param <- param
-
+  output <- list()
+  output$redflag <- FALSE
 
   ##get lengths for parameters
   if (param$rho.time == TRUE){
@@ -1148,39 +1149,31 @@ MixLCPA.EM.iteration <- function(Y, X, Xt, param, max.iter = 100){
     }
     return(theta)
   }
-  while (dif >= eps & iter != (max.iter + 1)) {
-    
-    tmp <- tryCatch(
-      MixLCPA.EM(Y, X, Xt, param),
-      error = function(e) {
-        cat("NR failed... using old loglik\n")
-        return(NULL)
-      }
-    )
-    
-    if (is.null(tmp) || tmp$singular == TRUE) {
-      # if NR failed or model got singular, keep old param/loglik
-      new.param <- param
-      new.loglik <- loglik
+  output$redflag <- FALSE  
+  while (dif >= eps & iter != (max.iter + 1)){
+    tmp <- MixLCPA.EM(Y, X, Xt, param)
+    if (tmp$singular == TRUE){
+      new.param <- param  
       break
     } else {
-      new.param   <- tmp$param
-      new.loglik  <- tmp$loglik
-      dif.loglik  <- new.loglik - loglik
-      
-      a <- param.invert(param)
-      b <- param.invert(new.param)
-      dif <- max(abs(b - a), na.rm = TRUE)
-      
-      cat(iter, "th iteration...", new.loglik, dif, "\n")
-      
-      iter  <- iter + 1
-      param <- new.param
-      loglik <- new.loglik
+      new.param <- tmp$param
+      new.loglik <- tmp$loglik 
+      dif.loglik <- new.loglik - loglik
+      if ((dif.loglik < 0) & (iter > 2)){
+        cat('...Loglik decreased...something is wrong', '\n') 
+        output$redflag <- TRUE
+        break
+      } else {
+        a <- param.invert(param)
+        b <- param.invert(new.param)
+        dif <- max(abs(b - a), na.rm = TRUE)
+        cat(iter,'th iteration...',new.loglik, dif, '\n') 
+        iter <- iter + 1
+        param <- new.param 
+        loglik <- new.loglik
+      }
     }
   }
-  
-  output <- list()
   if (ncov > 0){
     output$beta.hessian <- tmp$beta.hessian
   }
@@ -1205,15 +1198,15 @@ MixLCPA.ran.start <- function(Y, model){
   npf <- model$npf   
   nrs <- model$nrs
   ncov <- model$ncov
-
+  rep <- 1
   inival <- list()
-  inival$mu.time <- FALSE
-  inival$rho.time <- FALSE
-  inival$sigma.time <- FALSE
+  inival$mu.time <- TRUE
+  inival$rho.time <- TRUE
+  inival$sigma.time <- TRUE
   inival$mu <- array(1, c(P[1], nlvc, nt))
   inival$sigma <- array(0,c(P[1],P[1],nlvc,nt))
   output <- logliks <- list()
-  for (rep in 1:nrep){
+  while (rep != (nrep + 1)){
     set.seed(rep)
     cat(rep,'th random starting value....','\n')
     for (t in 1:nt){
@@ -1244,8 +1237,11 @@ MixLCPA.ran.start <- function(Y, model){
     ncovt <- 0
     ncov <- 0
     tmp <- MixLCPA.EM.iteration(Y = Y, X = NULL, Xt = NULL, param = inival, max.iter = max.iter)
-    output[[rep]] <- tmp$param
-    logliks[[rep]] <- tmp$loglik
+    if (tmp$redflag == FALSE){
+      output[[rep]] <- tmp$param
+      logliks[[rep]] <- tmp$loglik
+      rep <- rep + 1
+    }
   }  
   max.num <- which.max(unlist(logliks))[1] # choose the result with the highest likelihood function
   param <- output[[max.num]]
@@ -2511,4 +2507,3 @@ MixLCPA.coverage <- function(N, param, max.iter = 100, nrep = 250, seed = 0){
   output$RRMSE <- output$RMSE / apply(param.mat, 2, mean) 
   return(output)
 }
-
