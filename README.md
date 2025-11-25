@@ -3,11 +3,18 @@ This repository contains code for my PhD Thesis. The layout of my thesis is the 
 
 ## Project 1: Latent Class Profile Modeling for Mixed Outcomes
 
-This project builds off my advisor Jungwun Lee's extensive work within the latent class profile modeling space. In this project, we build off the existing Latent Class Profile Model (LCPM) framework and extend to mixed-outcome data. We apply the model to the ADNI dataset to demonstrate a simple example. In the folder titled LCPA for Mixed Outcomes (project 1) you can find the following:
+This project builds off my advisor Jungwun Lee's extensive work within the latent class profile modeling space. In this project, we build off the existing Latent Class Profile Model (LCPM) framework and extend to mixed-outcome data. We run simulations to evaluate the performance of the proposed Mixed-LCPM and apply the model to the ADNI dataset to demonstrate a simple example. 
 
+In the folder titled LCPA for Mixed Outcomes (project 1) you can find the following:
 
 1. Source code: mixedlcpa.R
-   This code contains all the functions needed to run LCPA. 
+   This code contains the main functions needed to run LCPA. 
+3. Source code: mixedlcpa_updatefns.R
+   This is a supplemental code for the mixedlcpa.R file in which we want to impose constraints, i.e., when we want to reduce the dimensionality & we know some parameters can be       forced to be 0 or 1
+4. Example code: Simulation_Framework.R
+   This is the setup to run all simulations, the full code can be executed by uncommenting the specific parameters needed
+5. Example code: Data_Analysis_Framework.R
+   This a comprehensive file detailing all steps necessary for real data analysis using mixedlcpa. We use the ADNI data, we have not included in our files, but any user can           downloaded at https://adni.loni.usc.edu after requesting access.
 
 ## Project 2: 
 
