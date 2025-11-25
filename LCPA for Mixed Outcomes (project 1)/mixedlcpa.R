@@ -96,7 +96,7 @@ norm.density2 <- function(Y, mean, sigma){
       if (det(sigma.obs) > 0){
         tmp <- (det(sigma.obs)^(-1/2)) * tmp
       } else {
-        cat('Caution!! Covariance matrix of is singular')
+        cat('Caution!! Covariance matrix of is singular','\n')
       } 
     }
   } 
@@ -241,37 +241,34 @@ MixLCPA.generate.data <- function(N, X = NULL, Xt = NULL, param){
   return(output) 
 }
 
-MixLCPA.EM <- function(Y, X, Xt, param){
+#E and M step
+MixLCPA.EM <- function(Y, X, Xt, param, model){
   Y <- Y
   X <- X
   Xt <- Xt 
   param <- param  
+  model <- model
   if (is.null(dim(Y)) == TRUE){
     Y <- matrix(Y,length(Y),1) #turn into correct form 
-  }
-  if (is.null(X) == TRUE){
-    ncov <- 0 
+    N <- length(Y)
   } else {
-    ncov <- dim(X)[2] - 1 
+    N <- dim(Y)[1]
   }
-  if (is.null(Xt) == TRUE){
-    ncovt <- 0 
-  } else {
-    ncovt <- dim(Xt)[2] - 1 
-  }
-  N <- dim(Y)[1]
+  ncov <- model$ncov 
+  ncovt <- model$ncovt 
   mean <- param$mu
-  nlvc <- dim(param$mu)[2] #number latent vars
-  nt <- dim(param$mu)[3] #number time pts
+  nlvc <- model$nlvc #number latent vars
+  nt <- model$nt #number time pts
   sigma <- param$sigma 
-  P <- c(dim(param$mu)[1],dim(param$rho)[1]) 
-  npf <- length(param$prop) #number profiles
-  if (P[2] > 1){ #get length of each cat variable
-    nrs <- apply(param$rho[,,1,1] > 0, 1, sum) #apply sum counts how many probs > 0
-  } else { # so if there was a categorical variable with only 2 levels but others with 4, the 2 level would only have probs in 1,2 and 3,4 would be 0
-    nrs <- length(param$rho[,,1,1])
-  } 
-
+  P <- model$P 
+  npf <- model$npf #number profiles
+  nrs <- model$nrs
+  # if (P[2] > 1){ #get length of each cat variable
+  #   nrs <- apply(param$rho[,,1,1] > 0, 1, sum) #apply sum counts how many probs > 0
+  # } else { # so if there was a categorical variable with only 2 levels but others with 4, the 2 level would only have probs in 1,2 and 3,4 would be 0
+  #   nrs <- length(param$rho[,,1,1])
+  # } 
+  
   # conversion fns
   alpha.convert <- function(vector){ 
     alpha <- array(0, c(ncovt+1, ncls, npf))
@@ -282,14 +279,14 @@ MixLCPA.EM <- function(Y, X, Xt, param){
     }
     return(alpha)
   }
-
+  
   beta.convert <- function(vector){
     vector<- vector
     beta <- matrix(0, nrow=(ncov+1),ncol=npf)
     beta[,-1] <- vector[1:prop.length]
     return(beta)
   }
-
+  
   # calculate score difference - not used in this code.
   mu.score.dff <- function(y, param){
     y <- matrix(y, 1, dim(param$mu)[1])
@@ -301,7 +298,7 @@ MixLCPA.EM <- function(Y, X, Xt, param){
     }
     return(tmp)
   }
-
+  
   ##get lengths for parameters
   if (param$rho.time == TRUE){
     rho.length <- sum(nrs - 1) * nlvc 
@@ -313,7 +310,7 @@ MixLCPA.EM <- function(Y, X, Xt, param){
   } else { 
     mu.length <- dim(param$mu)[1]*nlvc * nt  #for each time point - when mu.time = false
   }  
-
+  
   if (param$sigma.time == TRUE){
     sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 
   } else { 
@@ -395,10 +392,7 @@ MixLCPA.EM <- function(Y, X, Xt, param){
     return(value)  
   } 
   param.invert <- function(param){
-    if (is.null(param$beta) == TRUE){
-      ncov <- 0
-    } else {
-      ncov <- dim(param$beta)[1] - 1
+    if (ncov > 0){
       index.beta <- function(pf){
         pf <- pf
         tt <- 1:(ncov + 1) 
@@ -408,13 +402,6 @@ MixLCPA.EM <- function(Y, X, Xt, param){
       }
     } 
     param <- param
-    P <- c(dim(param$mu)[1],dim(param$rho)[1])
-    nlvc <- dim(param$rho)[3] 
-    nt <- dim(param$mu)[3]
-    if (is.na(nt) == TRUE){
-      nt <- 1
-    } 
-    npf <- length(param$prop)
     mean <- param$mu
     sigma <- param$sigma 
     if (param$rho.time == TRUE){
@@ -488,15 +475,9 @@ MixLCPA.EM <- function(Y, X, Xt, param){
     }
     return(theta)
   }
-
   new.param <- param #make a copy
-  if (is.null(X)){ #getting number of covariates
-    ncov <- 0
-  } else {
-    ncov <- dim(X)[2] - 1
-  }
   output <- list()
- 
+  
   if (ncov == 0){ #update proportions
     prop <- matrix(param$prop, N, npf, byrow = TRUE)
   } else {
@@ -519,7 +500,7 @@ MixLCPA.EM <- function(Y, X, Xt, param){
     }
   } 
   rho.prod <- apply(rho.p, c(1,3,4), prod) #collapses p dimension (joint prob of all cat vars given [,class,time])
-
+  
   #continuous variables
   norm.prod <- array(1,c(N,nlvc,nt))
   for (t in 1:nt){
@@ -921,43 +902,39 @@ MixLCPA.EM <- function(Y, X, Xt, param){
   return(output)
 }
 
-MixLCPA.EM.iteration <- function(Y, X, Xt, param, max.iter = 100){
+#iterate through EM steps for MixLCPA model
+MixLCPA.EM.iteration <- function(Y, X, Xt, param, model){
   ## Variance component of Normal distribution is common for all latent classes
   ## The special case of MixLCPA.EM.iteration
   Y <- Y
-  N <- dim(Y)[1]
-  param <- param
-  P <- c(dim(param$mu)[1],dim(param$rho)[1]) 
-  nt <- dim(param$mu)[3]
-  if (is.na(nt) == TRUE){
-    nt <- 1
-  } 
-  if (P[2] > 1){ #get length of each cat variable
-    nrs <- apply(param$rho[,,1,1] > 0, 1, sum) #apply sum counts how many probs > 0
-  } else { # so if there was a categorical variable with only 2 levels but others with 4, the 2 level would only have probs in 1,2 and 3,4 would be 0
-    nrs <- length(param$rho[,,1,1])
-  } 
-  if (is.null(X) == TRUE){
-    ncov <- 0 
+  X <- X
+  Xt <- Xt 
+  param <- param  
+  model <- model
+  if (is.null(dim(Y)) == TRUE){
+    N <- length(Y) 
+    Y <- matrix(Y, N, 1) #turn into correct form 
   } else {
-    ncov <- dim(X)[2] - 1 
+    N <- dim(Y)[1]
   }
-  if (is.null(Xt) == TRUE){
-    ncovt <- 0 
-  } else {
-    ncovt <- dim(Xt)[2] - 1 
-  }
-  nlvc <- dim(param$mu)[2] #number latent vars
-  npf <- length(param$prop) #number profiles
-  eps <- 1/100000
-  max.iter <- max.iter
+  ncov <- model$ncov 
+  ncovt <- model$ncovt 
+  mean <- param$mu
+  nlvc <- model$nlvc #number latent vars
+  nt <- model$nt #number time pts
+  sigma <- param$sigma 
+  P <- model$P 
+  npf <- model$npf #number profiles
+  nrs <- model$nrs
+  eps <- model$eps
+  max.iter <- model$max.iter
   iter <- 1
   dif <- 1
   loglik <- 0
   new.param <- param
   output <- list()
   output$redflag <- FALSE
-
+  
   ##get lengths for parameters
   if (param$rho.time == TRUE){
     rho.length <- sum(nrs - 1) * nlvc 
@@ -969,13 +946,13 @@ MixLCPA.EM.iteration <- function(Y, X, Xt, param, max.iter = 100){
   } else { 
     mu.length <- dim(param$mu)[1]*nlvc * nt  #for each time point - when mu.time = false
   }  
-
+  
   if (param$sigma.time == TRUE){
     sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 
   } else { 
     sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 * nt #for each time point - when sigma.time = false
   } 
-
+  
   if (ncov == 0){
     prop.length <- npf - 1
   } else {
@@ -1064,18 +1041,6 @@ MixLCPA.EM.iteration <- function(Y, X, Xt, param, max.iter = 100){
       }
     } 
     param <- param
-    P <- c(dim(param$mu)[1],dim(param$rho)[1])
-    if (P[2] > 1){ #get length of each cat variable
-      nrs <- apply(param$rho[,,1,1] > 0, 1, sum) #apply sum counts how many probs > 0
-    } else { # so if there was a categorical variable with only 2 levels but others with 4, the 2 level would only have probs in 1,2 and 3,4 would be 0
-      nrs <- length(param$rho[,,1,1])
-    } 
-    nlvc <- dim(param$rho)[3] 
-    nt <- dim(param$mu)[3]
-    if (is.na(nt) == TRUE){
-      nt <- 1
-    } 
-    npf <- length(param$prop)
     mean <- param$mu
     sigma <- param$sigma 
     if (param$rho.time == TRUE){
@@ -1151,7 +1116,7 @@ MixLCPA.EM.iteration <- function(Y, X, Xt, param, max.iter = 100){
   }
   output$redflag <- FALSE  
   while (dif >= eps & iter != (max.iter + 1)){
-    tmp <- MixLCPA.EM(Y, X, Xt, param)
+    tmp <- MixLCPA.EM(Y, X, Xt, param, model)
     if (tmp$singular == TRUE){
       new.param <- param  
       break
@@ -1186,7 +1151,8 @@ MixLCPA.EM.iteration <- function(Y, X, Xt, param, max.iter = 100){
   output$profile_probs <- tmp$theta.pf
   return(output)
 }
-	# Random starting function #
+
+# Random starting function #
 MixLCPA.ran.start <- function(Y, model){
   Y <- Y
   model <- model
@@ -1199,6 +1165,7 @@ MixLCPA.ran.start <- function(Y, model){
   nrs <- model$nrs
   ncov <- model$ncov
   rep <- 1
+  flag <- 0
   inival <- list()
   inival$mu.time <- TRUE
   inival$rho.time <- TRUE
@@ -1207,7 +1174,7 @@ MixLCPA.ran.start <- function(Y, model){
   inival$sigma <- array(0,c(P[1],P[1],nlvc,nt))
   output <- logliks <- list()
   while (rep != (nrep + 1)){
-    set.seed(rep)
+    set.seed(rep + flag)
     cat(rep,'th random starting value....','\n')
     for (t in 1:nt){
       Ytmp <- na.omit(Y[,1:P[1],t,1])
@@ -1236,11 +1203,13 @@ MixLCPA.ran.start <- function(Y, model){
     inival$prop <- tmpprop / sum(tmpprop)
     ncovt <- 0
     ncov <- 0
-    tmp <- MixLCPA.EM.iteration(Y = Y, X = NULL, Xt = NULL, param = inival, max.iter = max.iter)
+    tmp <- MixLCPA.EM.iteration(Y = Y, X = NULL, Xt = NULL, param = inival, model)
     if (tmp$redflag == FALSE){
       output[[rep]] <- tmp$param
       logliks[[rep]] <- tmp$loglik
       rep <- rep + 1
+    } else { 
+      flag <- flag + 1 
     }
   }  
   max.num <- which.max(unlist(logliks))[1] # choose the result with the highest likelihood function
@@ -1252,22 +1221,30 @@ MixLCPA.ran.start <- function(Y, model){
 # Hessian matrix for MixLCPA #
 ##############################
 
-MixLCPA.Hessian <- function(Y, X, param){
+MixLCPA.Hessian <- function(Y, X, param, model){
   Y <- Y
   X <- X
-  if (is.null(X)){
-    ncov <- 0
-  } else {
-    ncov <- dim(X)[2] - 1
-  }
   param <- param  
+  model <- model
   if (is.null(dim(Y)) == TRUE){
     Y <- matrix(Y,length(Y),1)
+    N <- length(Y) 
+  } else {
+    N <- dim(Y)[1]    
   }
-  N <- dim(Y)[1]
   mean <- param$mu
-  nlvc <- dim(param$mu)[2]
-  nt <- dim(param$mu)[3]
+  ncov <- model$ncov 
+  ncovt <- model$ncovt 
+  mean <- param$mu
+  nlvc <- model$nlvc #number latent vars
+  nt <- model$nt #number time pts
+  sigma <- param$sigma 
+  P <- model$P 
+  npf <- model$npf #number profiles
+  nrs <- model$nrs
+  eps <- model$eps
+  max.iter <- model$max.iter
+  
   sigma <- param$sigma 
   P <- c(dim(param$mu)[1],dim(param$rho)[1]) 
   npf <- length(param$prop)
@@ -1303,7 +1280,7 @@ MixLCPA.Hessian <- function(Y, X, param){
     }
     return(tmp)
   }
- ##get lengths for parameters
+  ##get lengths for parameters
   if (param$rho.time == TRUE){
     rho.length <- sum(nrs - 1) * nlvc 
   } else { 
@@ -1766,10 +1743,10 @@ MixLCPA.Hessian <- function(Y, X, param){
           const <- cbind(diag(1,nrs[p]-1),rep(-1,nrs[p]-1)) 
           if (param$rho.time == FALSE){
             for (t in 1:nt){
-              beta.rho[index.beta(pf - 1), index.rho(p,cls,t)] <- beta.rho.element[,pf - 1,p,,cls,t] %*% t(const)     
+              beta.rho[index.beta(pf - 1), index.rho(p,cls,t)] <- beta.rho.element[,pf - 1,p,1:nrs[p],cls,t] %*% t(const)     
             }  
           } else {
-            beta.rho[index.beta(pf - 1), index.rho(p,cls,1)] <- beta.rho.element[,pf - 1,p,,cls,t] %*% t(const)      
+            beta.rho[index.beta(pf - 1), index.rho(p,cls,1)] <- apply(beta.rho.element[,pf - 1,p,1:nrs[p],cls,], c(1,2), sum) %*% t(const)      
           }
         }
       }
@@ -2098,7 +2075,7 @@ MixLCPA.Hessian <- function(Y, X, param){
             for (pf1 in 1:npf){
               for (pf2 in 1:npf){
                 if (pf1 == pf2){
-                  eta.eta.element[cls1,cls2,t1,t2,pf1,pf2] <- sum( -post.cls1.t1.cls2.t2.pf[,cls1,t1,cls2,t2,pf1]*post.cls.t.pf[,cls2,t2,pf2] ) / (param$eta[cls1,t1,pf1]*param$eta[cls2,t2,pf2]) 
+                  eta.eta.element[cls1,cls2,t1,t2,pf1,pf2] <- sum(post.cls1.t1.cls2.t2.pf[,cls1,t1,cls2,t2,pf1] - post.cls.t.pf[,cls1,t1,pf1]*post.cls.t.pf[,cls2,t2,pf2] ) / (param$eta[cls1,t1,pf1]*param$eta[cls2,t2,pf2]) 
                 } else {
                   eta.eta.element[cls1,cls2,t1,t2,pf1,pf2] <- sum( -post.cls.t.pf[,cls1,t1,pf1]*post.cls.t.pf[,cls2,t2,pf2] )/ (param$eta[cls1,t1,pf1]*param$eta[cls2,t2,pf2])
                 }
@@ -2273,14 +2250,14 @@ MixLCPA.Hessian <- function(Y, X, param){
   return(output)
 }
 
-MixLCPA.coverage <- function(N, param, max.iter = 100, nrep = 250, seed = 0){
+MixLCPA.coverage <- function(N, param, model, nrep = 250, seed = 0){
   N <- N
   param <- param
-  max.iter <- max.iter
+  model <- model
+  max.iter <- model$max.iter
   nrep <- nrep
-  if (is.null(param$beta) == TRUE){
-    ncov <- 0
-  } else {
+  ncov <- model$ncov
+  if (ncov > 0){
     ncov <- dim(param$beta)[1] - 1
     index.beta <- function(pf){
       pf <- pf
@@ -2290,13 +2267,11 @@ MixLCPA.coverage <- function(N, param, max.iter = 100, nrep = 250, seed = 0){
       return(value)  
     }
   }
-  P <- c(dim(param$mu)[1],dim(param$rho)[1])
-  nlvc <- dim(param$rho)[3] 
-  nt <- dim(param$mu)[3]
-  if (is.na(nt) == TRUE){
-    nt <- 1
-  } 
-  npf <- length(param$prop)
+  P <- model$P
+  nlvc <- model$nlvc 
+  nrs <- model$nrs
+  nt <- model$nt
+  npf <- model$npf
   mean <- param$mu
   sigma <- param$sigma 
   if (param$rho.time == TRUE){
@@ -2348,12 +2323,21 @@ MixLCPA.coverage <- function(N, param, max.iter = 100, nrep = 250, seed = 0){
     return(value)
   }
   index.rho <- function(p,cls,t){
-    t <- t 
+    t <- t
     p <- p
-    cls.effect <- P[2] * (cls - 1)
-    t.effect <- P[2] * nlvc * (t - 1)
-    p.effect <- 1:(nrs[p]-1)
-    value <- p.effect + t.effect + cls.effect
+    cls <- cls
+    res.effect <- 1:(nrs[p]-1)
+    if (p == 1){
+      item.effect <- 0
+    } else {
+      item.effect <- numeric(P[2])
+      for (item in 1:(p-1)){
+        item.effect[item] <- nrs[item]-1
+      }
+    }
+    cls.effect <- sum(nrs - 1) * (cls - 1)
+    time.effect <- sum(nrs - 1)*nlvc*(t-1) 
+    value <- res.effect + sum(item.effect) + cls.effect + time.effect
     return(value)
   }
   index.eta <- function(t,pf){
@@ -2375,26 +2359,241 @@ MixLCPA.coverage <- function(N, param, max.iter = 100, nrep = 250, seed = 0){
     return(value)
   }
   param.invert <- function(param){
+    param <- param
+    mean <- param$mu
+    sigma <- param$sigma 
+    if (param$rho.time == TRUE){
+      rho.length <- sum(nrs - 1) * nlvc
+    } else { 
+      rho.length <- sum(nrs - 1) * nt * nlvc
+    } 
+    if (param$mu.time == TRUE){
+      mu.length <- dim(param$mu)[1]*nlvc
+    } else { 
+      mu.length <- dim(param$mu)[1]*nlvc * nt
+    } 
+    if (param$sigma.time == TRUE){
+      sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2
+    } else { 
+      sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 * nt
+    } 
     if (is.null(param$beta) == TRUE){
-      ncov <- 0
+      prop.length <- npf - 1
     } else {
-      ncov <- dim(param$beta)[1] - 1
-      index.beta <- function(pf){
-        pf <- pf
-        tt <- 1:(ncov + 1) 
-        pf.effect <- (ncov + 1) * (pf - 1)
-        value <- tt + pf.effect
-        return(value)  
+      prop.length <- (ncov + 1) * (npf - 1) 
+    }
+    if (is.null(param$alpha) == TRUE){
+      eta.length <- (nlvc - 1) * nt * npf
+    } else {
+      eta.length <- (ncovt + 1) * (nlvc - 1) * nt * npf
+    }  
+    num.param <- prop.length + eta.length + mu.length + rho.length
+    theta <- rep(NA, num.param)
+    if (is.null(param$beta) == TRUE){
+      theta[index.prop] <- param$prop[2:npf]
+    } else {
+      for (pf in 2:npf){
+        theta[index.beta(pf - 1)] <- param$beta[,pf]
+      }
+    }
+    for (pf in 1:npf){
+      for (t in 1:nt){
+        theta[prop.length + index.eta(t,pf)] <- param$eta[1:(nlvc-1),t,pf] 
+      } 
+    }
+    if (param$mu.time == FALSE){
+      for (t in 1:nt){
+        for (p in 1:P[1]){
+          for (cls in 1:nlvc){
+            theta[prop.length + eta.length + index.mu(cls,t)] <- param$mu[,cls,t]
+          } 
+        }
+      } 
+    } else {
+      for (p in 1:P[1]){
+        for (cls in 1:nlvc){
+          theta[prop.length + eta.length + index.mu(cls,1)] <- param$mu[,cls,1]
+        }   
+      }
+    }
+    if (param$rho.time == FALSE){
+      for (t in 1:nt){
+        for (p in 1:P[2]){
+          for (cls in 1:nlvc){
+            theta[prop.length + eta.length + mu.length + index.rho(p,cls,t)] <- param$rho[p,1:(nrs[p]-1),cls,t]  
+          } 
+        }
+      } 
+    } else {
+      for (p in 1:P[2]){
+        for (cls in 1:nlvc){
+          theta[prop.length + eta.length + mu.length + index.rho(p,cls,1)] <- param$rho[p,1:(nrs[p]-1),cls,1]  
+        } 
+      }
+    }
+    return(theta)
+  }
+  true.val <- param.invert(param)
+  rep <- 1
+  seed  <- seed
+  while (rep != nrep + 1){
+    cat(rep,'th coverage calculation starts','\n')
+    set.seed(rep + seed)
+    dat <- MixLCPA.generate.data(N, X = NULL, Xt = NULL, param, model)
+    Y <- dat$Y
+    Xind <- dat$X
+    for (t in 1:nt){
+      for (p in 1){
+        id <- sample(1:N, N/5, replace = FALSE)
+        Y[id,p,t,1] <- NA
+        id <- sample(1:N, N/5, replace = FALSE)
+        Y[id,p,t,2] <- NA
       }
     } 
+    tmp1 <- MixLCPA.EM.iteration(Y, X = Xind, Xt = NULL, param, model)
+    tmp <- MixLCPA.Hessian(Y, X = Xind, tmp1$param, model) 
+    if (singularity(-tmp$Hessian) == FALSE & tmp1$singular == FALSE){
+      S <- solve(-tmp$Hessian)
+      se <- sqrt(diag(S))
+      param.mat[rep,] <- param.invert(tmp1$param)
+      coverage.mat[rep,] <- abs(param.mat[rep,] - true.val)/se <= 1.96
+      cat('Success!!','\n')
+      rep <- rep + 1
+    } else {
+      cat('Coverage calculation at', rep,'th sample fail','\n')
+      seed <- seed + 1
+    }
+  }
+  output <- list()
+  output$coverage <- apply(coverage.mat, 2, mean) 
+  output$SD <- sqrt(apply(param.mat, 2, var))
+  output$RMSE <- sqrt(apply((param.mat - true.val)^2, 2, mean))
+  output$Sbias <- (apply(param.mat, 2, mean) - true.val) / output$SD
+  output$RRMSE <- output$RMSE / apply(param.mat, 2, mean) 
+  return(output)
+}
+
+MixLCPA.coverage2 <- function(N, param, model, nrep = 250, seed = 0){
+  N <- N
+  param <- param
+  model <- model 
+  max.iter <- model$max.iter
+  nrep <- nrep
+  ncovt <- model$ncovt
+  ncov <- model$ncov
+  if (ncov >0){
+    index.beta <- function(pf){
+      pf <- pf
+      tt <- 1:(ncov + 1) 
+      pf.effect <- (ncov + 1) * (pf - 1)
+      value <- tt + pf.effect
+      return(value)  
+    }
+  }
+  P <- model$P
+  nlvc <- model$nlvc 
+  nrs <- model$nrs
+  nt <- model$nt
+  npf <- model$npf
+  mean <- param$mu
+  sigma <- param$sigma 
+  if (param$rho.time == TRUE){
+    rho.length <- sum(nrs - 1) * nlvc
+  } else { 
+    rho.length <- sum(nrs - 1) * nt * nlvc
+  } 
+  if (param$mu.time == TRUE){
+    mu.length <- dim(param$mu)[1]*nlvc
+  } else { 
+    mu.length <- dim(param$mu)[1]*nlvc * nt
+  } 
+  if (param$sigma.time == TRUE){
+    sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2
+  } else { 
+    sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 * nt
+  } 
+  if (is.null(param$beta) == TRUE){
+    prop.length <- npf - 1
+  } else {
+    prop.length <- (ncov + 1) * (npf - 1) 
+  }
+  if (is.null(param$alpha) == TRUE){
+    eta.length <- (nlvc - 1) * nt * npf
+  } else {
+    eta.length <- (ncovt + 1) * (nlvc - 1) * nt * npf
+  }  
+  num.param <- prop.length + eta.length + mu.length + rho.length
+  param.mat <- coverage.mat <- matrix(0, nrep, num.param)
+  prop.index <- 1:(npf - 1)
+  eta.index <- length(prop.index) + 1 : 80
+  mu.index <- length(prop.index) + length(eta.index) + 1 : 10
+  rho.index <- length(prop.index) + length(eta.index) + length(mu.index) + 1 : 10
+  
+  # Index fuctions 
+  index.prop <- 1:(npf-1) 
+  index.mu <- function(cls,t){
+    t <- t 
+    cls <- cls
+    tt <- 1:P[1]
+    cls.effect <- P[1] * (cls - 1)
+    time.effect <- P[1] * nlvc * (t-1)
+    value <- tt + cls.effect + time.effect
+    return(value) 
+  }
+  index.sigma <- function(cls,t){
+    t <- t 
+    cls <- cls
+    tt <- 1:(P[1]*P[1])
+    cls.effect <- P[1] * P[1] * (cls - 1)
+    time.effect <- P[1] * P[1] * nlvc * (t-1)
+    value <- tt + cls.effect + time.effect
+    return(value)
+  }
+  index.rho <- function(p,cls,t){
+    t <- t
+    p <- p
+    cls <- cls
+    res.effect <- 1:(nrs[p]-1)
+    if (p == 1){
+      item.effect <- 0
+    } else {
+      item.effect <- numeric(P[2])
+      for (item in 1:(p-1)){
+        item.effect[item] <- nrs[item]-1
+      }
+    }
+    cls.effect <- sum(nrs - 1) * (cls - 1)
+    time.effect <- sum(nrs - 1)*nlvc*(t-1) 
+    value <- res.effect + sum(item.effect) + cls.effect + time.effect
+    return(value)
+  }
+  index.eta <- function(t,pf){
+    t <- t 
+    pf <- pf
+    cls.effect <- 1:(nlvc - 1) 
+    time.effect <- (nlvc - 1) * (t - 1)
+    pf.effect <- (nlvc - 1) * nt * (pf - 1)
+    value <- cls.effect + pf.effect + time.effect
+    return(value)
+  }
+  index.alpha <- function(cls,pf){
+    pf <- pf 
+    cls <- cls
+    tt <- 1:(ncovt + 1) 
+    cls.effect <- (ncovt + 1) * (cls - 1)
+    pf.effect <- (ncovt + 1) * (nlvc - 1) * (pf - 1)
+    value <- tt + cls.effect + pf.effect
+    return(value)
+  }
+  index.beta <- function(pf){
+    pf <- pf
+    tt <- 1:(ncov + 1) 
+    pf.effect <- (ncov + 1) * (pf - 1)
+    value <- tt + pf.effect
+    return(value)  
+  }
+  param.invert <- function(param){
     param <- param
-    P <- c(dim(param$mu)[1],dim(param$rho)[1])
-    nlvc <- dim(param$rho)[3] 
-    nt <- dim(param$mu)[3]
-    if (is.na(nt) == TRUE){
-      nt <- 1
-    } 
-    npf <- length(param$prop)
     mean <- param$mu
     sigma <- param$sigma 
     if (param$rho.time == TRUE){
@@ -2485,11 +2684,18 @@ MixLCPA.coverage <- function(N, param, max.iter = 100, nrep = 250, seed = 0){
         Y[id,p,t,2] <- NA
       }
     } 
-    tmp1 <- MixLCPA.EM.iteration(Y, X = Xind, Xt = NULL, param, max.iter)
-    tmp <- MixLCPA.Hessian(Y, X = Xind, tmp1$param) 
-    if (singularity(-tmp$Hessian) == FALSE & tmp1$singular == FALSE){
-      S <- solve(-tmp$Hessian)
-      se <- sqrt(diag(S))
+    tmp1 <- MixLCPA.EM.iteration(Y, X = Xind, Xt = NULL, param, model)
+    tmp <- MixLCPA.Hessian(Y, X = Xind, tmp1$param, model) 
+    c1 <- singularity(-tmp$Hessian[prop.index,prop.index])
+    c2 <- singularity(-tmp$Hessian[eta.index,eta.index])
+    c3 <- singularity(-tmp$Hessian[mu.index,mu.index])
+    c4 <- singularity(-tmp$Hessian[rho.index,rho.index])
+    if ( (c1 + c2 + c3 + c4) == 0 & tmp1$singular == FALSE){
+      S1 <- solve(-tmp$Hessian[prop.index,prop.index])
+      S2 <- solve(-tmp$Hessian[eta.index,eta.index])
+      S3 <- solve(-tmp$Hessian[mu.index,mu.index])
+      S4 <- solve(-tmp$Hessian[rho.index,rho.index])
+      se <- sqrt(c(diag(S1),diag(S2),diag(S3),diag(S4)))
       param.mat[rep,] <- param.invert(tmp1$param)
       coverage.mat[rep,] <- abs(param.mat[rep,] - true.val)/se <= 1.96
       cat('Success!!','\n')
@@ -2507,3 +2713,50 @@ MixLCPA.coverage <- function(N, param, max.iter = 100, nrep = 250, seed = 0){
   output$RRMSE <- output$RMSE / apply(param.mat, 2, mean) 
   return(output)
 }
+#############################
+###### REAL DATA FUNCTIONS ###
+#############################
+
+MixedLCA.data.set <- function(data, time, id, classes, continuous_variables,
+                              categorical_variables, categories, predictors,
+                              preddata, stopcrit, reps, iters){
+  model <- list()
+  model$P <- c(length(continuous_variables),length(categorical_variables))
+  model$nlvc <- as.numeric(classes)
+  model$npf <- as.numeric(profiles)
+  model$nrs <- categories
+  model$eps <- stopcrit
+  model$nrep <- reps
+  model$max.iter <- iters
+  model$ncovt <- 0
+  
+  N<- length(unique(data[[id]]))
+  model$nt<-max(table(data[id]))
+  
+  Y_cont <-data[,c(time,continuous_variables)]
+  Y_cat <- data[,c(time,categorical_variables)]
+  
+  Y <- array(0, c(N, max(model$P), model$nt, 2))
+  
+  for (i in 1:model$nt) {
+    Y[,1:(model$P[1]), i, 1] <- as.matrix(Y_cont[Y_cont[[time]] == i, continuous_variables])
+    Y[,1:(model$P[2]), i, 2] <- as.matrix(Y_cat[Y_cat[[time]] == i, categorical_variables])
+  }
+  
+  if(is.null(predictors)) { 
+    X <- NULL
+    model$ncov <- 0
+  } else{
+    preds <- as.matrix(preddata[,predictors])
+    ones <-  array(1, N)
+    X <- cbind(ones,preds)
+    model$ncov <- dim(X)[2] - 1
+  }
+  
+  output <- list(Y=Y, X=X, model=model)
+  return(output)
+  
+}
+
+
+
