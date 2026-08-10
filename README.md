@@ -18,6 +18,11 @@ In the folder titled LCPA for Mixed Outcomes (project 1) you can find the follow
 
 ## Project 2: 
 
+1. Source code: joint_mlcpa.R
+   This code contains the main functions needed to run joint mLCPA. 
+2. Example code: data_analysis_framework.R
+   This a comprehensive file detailing all steps necessary for real data analysis. 
+   
 ## Project 3: 
 
 
