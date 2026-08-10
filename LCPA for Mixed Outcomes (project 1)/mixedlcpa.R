@@ -108,7 +108,7 @@ norm.density2 <- function(Y, mean, sigma){
 #####################
 
 #for self-generated data:
-MixLCPA.generate.data <- function(N, X = NULL, Xt = NULL, param){
+MixLCPA.generate.data <- function(N, X = NULL, Xt = NULL, param,model){
   N <- N
   X <- X 
   Xt <- Xt
@@ -2470,6 +2470,8 @@ MixLCPA.coverage <- function(N, param, model, nrep = 250, seed = 0){
   output$RMSE <- sqrt(apply((param.mat - true.val)^2, 2, mean))
   output$Sbias <- (apply(param.mat, 2, mean) - true.val) / output$SD
   output$RRMSE <- output$RMSE / apply(param.mat, 2, mean) 
+  output$param.mat <- param.mat
+  output$se <- se
   return(output)
 }
 
