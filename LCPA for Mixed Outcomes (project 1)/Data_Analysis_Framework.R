@@ -17,6 +17,9 @@ library(tidyr)
 #data <- adni (need to have access to adni data)
 
 # ---- Inputs required to run MixedLCA.data.set ----
+classes <- # input number of classes here 
+profiles <- # input number of profiles here
+
 
 # Continuous indicator variables used in the mixed LCA model
 continuous_variables <- c("PHC_MEM","PHC_EXF","PHC_LAN","PHC_VSP")
@@ -51,7 +54,7 @@ time <- "time"
 
 # Create the mixed LCA dataset object
 dat <- MixedLCA.data.set(
-  data, time, id, classes,
+  data, time, id, classes, profiles,
   continuous_variables, categorical_variables,
   categories, predictors = NULL, preddata = NULL,
   stopcrit, reps, iters
@@ -331,6 +334,21 @@ final_model_covs_full <- MixLCPA.EM.iteration.update(Y=Y,
                                                      constraint=param_constraints)
 #save(final_model_covs_full, file="ADNI_final_model_final_covs_params_classes5_profiles6.RData")
 
+
+###BIC with constraints###
+
+#calculate how many free parameters after constraints
+num.constraints <- sum(!is.na(constraint_rho)) + sum(!is.na(constraint_eta))
+
+rho.length <- sum(model$nrs - 1) *   model$nlvc
+mu.length <- dim(final$param$mu)[1]* model$nlvc 
+prop.length <-  model$npf - 1
+eta.length <- (model$nlvc - 1) *  model$nt *  model$npf
+num.param <- prop.length + eta.length + mu.length + rho.length
+
+final_model_covs_full$BIC_constrained <- -2*final_model_covs_full$loglik + (num.param-num.constraints)*log(dim(Y)[1])
+
+
 #### Step 4 ###### 
 
 #Extract results and interpret
@@ -369,52 +387,221 @@ results_table_exp <- results_table %>%
 #cat variable 2 = BMI, levels 1 = normal, 2 = overweight/obese
 #cat variable 3 = CDR, levels 1 = normal, 2 = impaired
 
-#combine mu and rho
-#get max rho for class [,,]
-rho_probs <- final_model_covs_full$param$rho[,2,,1]
+#Get marginal probabilities to create plot:
+muhat <- apply(final_model_covs_full$param$mu, c(1,2), mean)
+muhat.1 <- muhat %*% final_model_covs_full$param$eta[,,1] 
+muhat.2 <- muhat %*% final_model_covs_full$param$eta[,,2] 
+muhat.3 <- muhat %*% final_model_covs_full$param$eta[,,3] 
+muhat.4 <- muhat %*% final_model_covs_full$param$eta[,,4]
+muhat.5 <- muhat %*% final_model_covs_full$param$eta[,,5]
+muhat.6 <- muhat %*% final_model_covs_full$param$eta[,,6]
 
-full_classes <- rbind(as.data.frame(final_model_covs_full$param$mu[,,1]),
-                      as.data.frame(final_model_covs_full$param$rho[,2,,1]))
-colnames(full_classes) <- c(1,2,3,4,5)
-full_classes$Variable <- c("PHC_MEM","PHC_EXF","PHC_LAN","PHC_VSP","BP_high","BMI_overweight/obese","CDR_impaired")
-full_classes_melt <- melt(full_classes, id.vars="Variable")
-colnames(full_classes_melt) <- c("Variable","Class","Value")
 
-#get etas: 
-eta_probs <- final_model_covs_full$param$eta
-eta_melt <- melt(eta_probs)
-colnames(eta_melt) <- c("Class","Time","Profile","Probability")
+muhat.1 <- as.data.frame(muhat.1) 
+muhat.2 <- as.data.frame(muhat.2)
+muhat.3 <- as.data.frame(muhat.3)
+muhat.4 <- as.data.frame(muhat.4)
+muhat.5 <- as.data.frame(muhat.5)
+muhat.6 <- as.data.frame(muhat.6)
 
-#get max etas for each profile at each time:
-eta_max <- eta_melt %>%
-  group_by(Profile,Time) %>%
-  slice_max(Probability, n=1)
+#rows are cognitive domains, columns are time points:
+rename_columns <- function(df) {
+  colnames(df) <- paste0("Time", 1:ncol(df))
+  return(df)
+}
 
-#merge by classes to get values at each time point : 
-final_plot_data <- merge(eta_max, full_classes_melt, by.x="Class", by.y="Class")
+muhat.1 <- rename_columns(muhat.1)
+muhat.2 <- rename_columns(muhat.2)
+muhat.3 <- rename_columns(muhat.3)
+muhat.4 <- rename_columns(muhat.4)
+muhat.5 <- rename_columns(muhat.5)
+muhat.6 <- rename_columns(muhat.6)
 
-#change time points to reflect truth: 0,6,12,24,36,48
-final_plot_data <- final_plot_data %>%
+#rename rows to Memory, Exec_Func, Language, Visuospatial
+rownames(muhat.1) <- c("Memory", "Executive Function", "Language", "Visuospatial")
+rownames(muhat.2) <- c("Memory", "Executive Function", "Language", "Visuospatial")
+rownames(muhat.3) <- c("Memory", "Executive Function", "Language", "Visuospatial")
+rownames(muhat.4) <- c("Memory", "Executive Function", "Language", "Visuospatial")
+rownames(muhat.5) <- c("Memory", "Executive Function", "Language", "Visuospatial")
+rownames(muhat.6) <- c("Memory", "Executive Function", "Language", "Visuospatial")
+
+add_domain <- function(df) {
+  df %>%
+    tibble::rownames_to_column("Domain")
+}
+
+muhat.1 <- add_domain(muhat.1)
+muhat.2 <- add_domain(muhat.2)
+muhat.3 <- add_domain(muhat.3)
+muhat.4 <- add_domain(muhat.4)
+muhat.5 <- add_domain(muhat.5)
+muhat.6 <- add_domain(muhat.6)
+
+
+muhat.1$Profile <- "Trajectory 1"
+muhat.2$Profile <- "Trajectory 2"
+muhat.3$Profile <- "Trajectory 3"
+muhat.4$Profile <- "Trajectory 4"
+muhat.5$Profile <- "Trajectory 5"
+muhat.6$Profile <- "Trajectory 6"
+
+muhat_long <- bind_rows(
+  muhat.1,
+  muhat.2,
+  muhat.3,
+  muhat.4,
+  muhat.5,
+  muhat.6
+) %>%
+  pivot_longer(
+    cols = starts_with("Time"),
+    names_to = "Time",
+    values_to = "MuHat"
+  )
+
+muhat_long <- muhat_long %>%
   mutate(Months = case_when(
-    Time == 1 ~ 0,
-    Time == 2 ~ 6,
-    Time == 3 ~ 12,
-    Time == 4 ~ 24,
-    Time == 5 ~ 36,
-    Time == 6 ~ 48
-  ))
-final_plot_data$Profile <- factor(final_plot_data$Profile,
-                                  levels=c(1,2,3,4,5,6),
-                                  labels=c("Profile 1","Profile 2","Profile 3",
-                                           "Profile 4","Profile 5","Profile 6"))
-final_plot_data$Variable <- factor(final_plot_data$Variable,
-                                   levels=c("PHC_MEM","PHC_EXF","PHC_LAN","PHC_VSP",
-                                            "BP_high","BMI_overweight/obese","CDR_impaired"),
-                                   labels=c("Memory Score","Executive Function Score",
-                                            "Language Score","Visuospatial Score",
-                                            "High Blood Pressure",
-                                            "Overweight/Obese",
-                                            "Cognitive Impairment"))
+    Time == "Time1" ~ 0,
+    Time == "Time2" ~ 6,
+    Time == "Time3" ~ 12,
+    Time == "Time4" ~ 24,
+    Time == "Time5" ~ 36,
+    Time == "Time6" ~ 48
+  )) %>% select(-Time)
+
+
+
+rhohat.1 <- final_model_covs_full$param$rho[,2,,1] %*% final_model_covs_full$param$eta[,,1] 
+rhohat.2 <- final_model_covs_full$param$rho[,2,,1] %*% final_model_covs_full$param$eta[,,2] 
+rhohat.3 <- final_model_covs_full$param$rho[,2,,1] %*% final_model_covs_full$param$eta[,,3] 
+rhohat.4 <- final_model_covs_full$param$rho[,2,,1] %*% final_model_covs_full$param$eta[,,4] 
+rhohat.5 <- final_model_covs_full$param$rho[,2,,1] %*% final_model_covs_full$param$eta[,,5] 
+rhohat.6 <- final_model_covs_full$param$rho[,2,,1] %*% final_model_covs_full$param$eta[,,6] 
+
+
+rhohat.1 <- as.data.frame(rhohat.1)
+rhohat.2 <- as.data.frame(rhohat.2)
+rhohat.3 <- as.data.frame(rhohat.3)
+rhohat.4 <- as.data.frame(rhohat.4)
+rhohat.5 <- as.data.frame(rhohat.5)
+rhohat.6 <- as.data.frame(rhohat.6)
+
+#rows are cat vars, columns are time points:
+rename_columns <- function(df) {
+  colnames(df) <- paste0("Time", 1:ncol(df))
+  return(df)
+}
+
+rhohat.1 <- rename_columns(rhohat.1)
+rhohat.2 <- rename_columns(rhohat.2)
+rhohat.3 <- rename_columns(rhohat.3)
+rhohat.4 <- rename_columns(rhohat.4)
+rhohat.5 <- rename_columns(rhohat.5)
+rhohat.6 <- rename_columns(rhohat.6)
+
+#rename rows to High_BP, High_BMI, CDR_gt_0
+rownames(rhohat.1) <- c("High BP", "High BMI", "CDR > 0")
+rownames(rhohat.2) <- c("High BP", "High BMI", "CDR > 0")
+rownames(rhohat.3) <- c("High BP", "High BMI", "CDR > 0")
+rownames(rhohat.4) <- c("High BP", "High BMI", "CDR > 0")
+rownames(rhohat.5) <- c("High BP", "High BMI", "CDR > 0")
+rownames(rhohat.6) <- c("High BP", "High BMI", "CDR > 0")
+
+add_cat <- function(df) {
+  df %>%
+    tibble::rownames_to_column("Variable")
+}
+
+
+rhohat.1 <- add_cat(rhohat.1)
+rhohat.2 <- add_cat(rhohat.2)
+rhohat.3 <- add_cat(rhohat.3)
+rhohat.4 <- add_cat(rhohat.4)
+rhohat.5 <- add_cat(rhohat.5)
+rhohat.6 <- add_cat(rhohat.6)
+
+
+
+rhohat.1$Profile <- "Trajectory 1"
+rhohat.2$Profile <- "Trajectory 2"
+rhohat.3$Profile <- "Trajectory 3"
+rhohat.4$Profile <- "Trajectory 4"
+rhohat.5$Profile <- "Trajectory 5"
+rhohat.6$Profile <- "Trajectory 6"
+
+rhohat_long <- bind_rows(
+  rhohat.1,
+  rhohat.2,
+  rhohat.3,
+  rhohat.4,
+  rhohat.5,
+  rhohat.6
+) %>%
+  pivot_longer(
+    cols = starts_with("Time"),
+    names_to = "Time",
+    values_to = "RhoHat"
+  ) %>%
+  mutate(Months = case_when(
+    Time == "Time1" ~ 0,
+    Time == "Time2" ~ 6,
+    Time == "Time3" ~ 12,
+    Time == "Time4" ~ 24,
+    Time == "Time5" ~ 36,
+    Time == "Time6" ~ 48
+  )) %>% select(-Time)
+
+
+
+#GG plot 
+library(ggplot2)
+
+p_mu <- ggplot(
+  muhat_long,
+  aes(x = Months, y = MuHat, color = Profile, group = Profile)
+) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  facet_wrap(~ Domain, nrow = 2) +
+  labs(
+    title = expression(paste("Estimated Mean Cognitive Trends (", mu, ")")),
+    x = "Months",
+    y = expression(hat(mu))
+  ) +
+  theme_bw() +
+  theme(
+    legend.position = "none",
+    strip.background = element_rect(fill = "grey95"),
+    strip.text = element_text(face = "bold")
+  ) + 
+  scale_x_continuous(breaks = c(unique(muhat_long$Months)))
+p_mu
+
+
+p_rho <- ggplot(
+  rhohat_long,
+  aes(x = Months, y = RhoHat, color = Profile, group = Profile)
+) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  facet_wrap(~ Variable) +
+  labs(
+    title = expression(paste("Sample Proportion Trends (", rho, ")")),
+    x = "Months",
+    y = expression(hat(rho))
+  ) +
+  theme_bw() +
+  theme(
+    legend.position = "bottom",
+    strip.background = element_rect(fill = "grey95"),
+    strip.text = element_text(face = "bold")
+  ) + 
+  scale_x_continuous(breaks = c(unique(rhohat_long$Months)))
+p_rho
+
+
+combined_plot <- grid.arrange(p_mu, p_rho, nrow=2)
+combined_plot
 
 
 
