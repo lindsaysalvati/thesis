@@ -2719,7 +2719,7 @@ MixLCPA.coverage2 <- function(N, param, model, nrep = 250, seed = 0){
 ###### REAL DATA FUNCTIONS ###
 #############################
 
-MixedLCA.data.set <- function(data, time, id, classes, continuous_variables,
+MixedLCA.data.set <- function(data, time, id, classes, profiles, continuous_variables,
                               categorical_variables, categories, predictors,
                               preddata, stopcrit, reps, iters){
   model <- list()
