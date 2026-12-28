@@ -86,15 +86,16 @@ norm.density2 <- function(Y, mean, sigma){
     tmp <- 1
   } else {
     Y.obs <- Y[obs] 
+    k <- length(Y.obs) 
     mu <- matrix(mean, P, 1, byrow = TRUE)
     mu.obs <- mu[obs,]
     sigma.obs <- sigma[obs, obs]
     tmp <- exp( - t(Y.obs - mu.obs) %*% ginv(sigma.obs) %*% (Y.obs - mu.obs) / 2)
     if (is.null(dim(sigma.obs)) == TRUE){
-      tmp <- (sigma.obs^(-1/2)) * tmp 
+      tmp <- (sigma.obs^(-1/2)) * tmp / sqrt((2*pi)^k) 
     } else { 
       if (det(sigma.obs) > 0){
-        tmp <- (det(sigma.obs)^(-1/2)) * tmp
+        tmp <- (det(sigma.obs)^(-1/2)) * tmp / sqrt((2*pi)^k)
       } else {
         cat('Caution!! Covariance matrix of is singular','\n')
       } 
@@ -108,7 +109,7 @@ norm.density2 <- function(Y, mean, sigma){
 #####################
 
 #for self-generated data:
-MixLCPA.generate.data <- function(N, X = NULL, Xt = NULL, param,model){
+MixLCPA.generate.data <- function(N, X = NULL, Xt = NULL, param){
   N <- N
   X <- X 
   Xt <- Xt
@@ -241,8 +242,7 @@ MixLCPA.generate.data <- function(N, X = NULL, Xt = NULL, param,model){
   return(output) 
 }
 
-#E and M step
-MixLCPA.EM <- function(Y, X, Xt, param, model){
+MixLCPA.EM <- function(Y, X, Xt, param, model, constraint = NULL){
   Y <- Y
   X <- X
   Xt <- Xt 
@@ -263,11 +263,16 @@ MixLCPA.EM <- function(Y, X, Xt, param, model){
   P <- model$P 
   npf <- model$npf #number profiles
   nrs <- model$nrs
-  # if (P[2] > 1){ #get length of each cat variable
-  #   nrs <- apply(param$rho[,,1,1] > 0, 1, sum) #apply sum counts how many probs > 0
-  # } else { # so if there was a categorical variable with only 2 levels but others with 4, the 2 level would only have probs in 1,2 and 3,4 would be 0
-  #   nrs <- length(param$rho[,,1,1])
-  # } 
+  if (is.null(constraint) == TRUE){
+    constraint <- list()
+    constraint$mu <- array(NA,c(model$P[1], model$nlvc, model$nt))
+    constraint$rho <- array(NA,c(model$P[2], max(model$nrs), model$nlvc, model$nt))
+    constraint$eta <- array(NA,c(model$nlvc, model$nt, model$npf))
+    constraint$prop <- rep(NA, model$npf)
+    constraint$beta <- matrix(NA, model$ncov + 1, model$npf)
+  } else {
+    constraint <- constraint
+  }
   
   # conversion fns
   alpha.convert <- function(vector){ 
@@ -391,87 +396,153 @@ MixLCPA.EM <- function(Y, X, Xt, param, model){
     value <- tt + pf.effect
     return(value)  
   } 
-  param.invert <- function(param){
-    if (ncov > 0){
-      index.beta <- function(pf){
-        pf <- pf
-        tt <- 1:(ncov + 1) 
-        pf.effect <- (ncov + 1) * (pf - 1)
-        value <- tt + pf.effect
-        return(value)  
-      }
-    } 
+  param.invert <- function(param, constraint = NULL){
     param <- param
-    mean <- param$mu
-    sigma <- param$sigma 
-    if (param$rho.time == TRUE){
-      rho.length <- sum(nrs - 1) * nlvc
-    } else { 
-      rho.length <- sum(nrs - 1) * nt * nlvc
-    } 
-    if (param$mu.time == TRUE){
-      mu.length <- dim(param$mu)[1]*nlvc
-    } else { 
-      mu.length <- dim(param$mu)[1]*nlvc * nt
-    } 
-    if (param$sigma.time == TRUE){
-      sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2
-    } else { 
-      sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 * nt
-    } 
-    if (is.null(param$beta) == TRUE){
-      prop.length <- npf - 1
-    } else {
+    if (is.null(constraint) == TRUE){
+      if (param$rho.time == TRUE){
+        rho.length <- sum(nrs - 1) * nlvc
+      } else { 
+        rho.length <- sum(nrs - 1) * nt * nlvc
+      } 
+      if (param$mu.time == TRUE){
+        mu.length <- dim(param$mu)[1]*nlvc
+      } else { 
+        mu.length <- dim(param$mu)[1]*nlvc * nt
+      } 
       prop.length <- (ncov + 1) * (npf - 1) 
-    }
-    if (is.null(param$alpha) == TRUE){
-      eta.length <- (nlvc - 1) * nt * npf
-    } else {
-      eta.length <- (ncovt + 1) * (nlvc - 1) * nt * npf
-    }  
-    num.param <- prop.length + eta.length + mu.length + rho.length
-    theta <- rep(NA, num.param)
-    if (is.null(param$beta) == TRUE){
-      theta[index.prop] <- param$prop[2:npf]
-    } else {
-      for (pf in 2:npf){
-        theta[index.beta(pf - 1)] <- param$beta[,pf]
-      }
-    }
-    for (pf in 1:npf){
-      for (t in 1:nt){
-        theta[prop.length + index.eta(t,pf)] <- param$eta[1:(nlvc-1),t,pf] 
-      } 
-    }
-    if (param$mu.time == FALSE){
-      for (t in 1:nt){
-        for (p in 1:P[1]){
-          for (cls in 1:nlvc){
-            theta[prop.length + eta.length + index.mu(cls,t)] <- param$mu[,cls,t]
-          } 
+      if (is.null(param$alpha) == TRUE){
+        eta.length <- (nlvc - 1) * nt * npf
+      } else {
+        eta.length <- (ncovt + 1) * (nlvc - 1) * nt * npf
+      }  
+      num.param <- prop.length + eta.length + mu.length + rho.length
+      theta <- rep(NA, num.param)
+      if (ncov == 0){
+        theta[index.prop] <- param$prop[2:npf]
+      } else {
+        for (pf in 2:npf){
+          theta[index.beta(pf - 1)] <- param$beta[,pf]
         }
-      } 
-    } else {
-      for (p in 1:P[1]){
-        for (cls in 1:nlvc){
-          theta[prop.length + eta.length + index.mu(cls,1)] <- param$mu[,cls,1]
-        }   
       }
-    }
-    if (param$rho.time == FALSE){
-      for (t in 1:nt){
-        for (p in 1:P[2]){
-          for (cls in 1:nlvc){
-            theta[prop.length + eta.length + mu.length + index.rho(p,cls,t)] <- param$rho[p,1:(nrs[p]-1),cls,t]  
-          } 
-        }
-      } 
-    } else {
-      for (p in 1:P[2]){
-        for (cls in 1:nlvc){
-          theta[prop.length + eta.length + mu.length + index.rho(p,cls,1)] <- param$rho[p,1:(nrs[p]-1),cls,1]  
+      for (pf in 1:npf){
+        for (t in 1:nt){
+          theta[prop.length + index.eta(t,pf)] <- param$eta[1:(nlvc-1),t,pf] 
         } 
       }
+      if (param$mu.time == FALSE){
+        for (t in 1:nt){
+          for (cls in 1:nlvc){
+            theta[prop.length + eta.length + index.mu(cls,t)] <- param$mu[,cls,t]
+          }
+        } 
+      } else {
+        for (p in 1:P[1]){
+          for (cls in 1:nlvc){
+            theta[prop.length + eta.length + index.mu(cls,1)] <- param$mu[,cls,1]
+          }   
+        }
+      }
+      if (param$rho.time == FALSE){
+        for (t in 1:nt){
+          for (p in 1:P[2]){
+            for (cls in 1:nlvc){
+              theta[prop.length + eta.length + mu.length + index.rho(p,cls,t)] <- param$rho[p,1:(nrs[p]-1),cls,t]  
+            } 
+          }
+        } 
+      } else {
+        for (p in 1:P[2]){
+          for (cls in 1:nlvc){
+            theta[prop.length + eta.length + mu.length + index.rho(p,cls,1)] <- param$rho[p,1:(nrs[p]-1),cls,1]  
+          } 
+        }
+      }
+    } else {
+      constraint <- constraint
+      rho.length <- 0
+      if (param$rho.time == FALSE){
+        for (t in 1:nt){
+          for (cls in 1:nlvc){
+            for (p in 1:P[2]){
+              aa <- sum(is.na(constraint$rho[p,,cls,t]))
+              rho.length <- rho.length + aa - 1 
+            }
+          }
+        }
+      } else { 
+        for (cls in 1:nlvc){
+          for (p in 1:P[2]){
+            aa <- sum(is.na(constraint$rho[p,,cls,1]))
+            if (aa !=0 ){
+              rho.length <- rho.length + aa - 1 
+            }
+          }
+        }
+      } 
+      eta.length <- 0
+      for (pf in 1:npf){
+        for (t in 1:nt){
+          aa <- sum(is.na(constraint$eta[,t,pf]))
+          if (aa !=0 ){
+            eta.length <- eta.length + aa - 1 
+          }   
+        }
+      }
+      if (param$mu.time == TRUE){
+        mu.length <- dim(param$mu)[1]*nlvc
+      } else { 
+        mu.length <- dim(param$mu)[1]*nlvc * nt
+      } 
+      prop.length <- (ncov + 1) * (npf - 1) 
+      num.param <- prop.length + eta.length + mu.length + rho.length
+      if (ncov == 0){
+        prop.vec <- param$prop[2:npf]
+      } else {
+        prop.vec <- 0
+        for (pf in 2:npf){
+          prop.vec <- c(prop.vec, param$beta[,pf])
+        }
+        prop.vec <- prop.vec[-1]
+      }
+      eta.vector <- 0
+      for (pf in 1:npf){
+        for (t in 1:nt){
+          id <- is.na(constraint$eta[,t,pf])
+          if (sum(id) > 0){
+            eta.vector <- c(eta.vector, param$eta[which(id)[-sum(id)],t,pf])
+          }
+        }
+      }
+      eta.vector <- eta.vector[-1]
+      if (param$mu.time == FALSE){
+        mu.vector <- as.vector(param$mu)
+      } else {
+        mu.vector <- as.vector(param$mu[,,1])
+      }
+      rho.vector <- 0
+      if (param$rho.time == FALSE){
+        for (t in 1:nt){
+          for (cls in 1:nlvc){
+            for (p in 1:P[2]){
+              id <- is.na(constraint$rho[p,1:nrs[p],cls,t])
+              if (sum(id) > 0){
+                rho.vector <- c(rho.vector, param$rho[p,which(id)[-sum(id)],cls,t])
+              }
+            } 
+          }
+        } 
+      } else {
+        for (cls in 1:nlvc){
+          for (p in 1:P[2]){
+            id <- is.na(constraint$rho[p,1:nrs[p],cls,1])
+            if (sum(id) > 0){
+              rho.vector <- c(rho.vector, param$rho[p,which(id)[-sum(id)],cls,1])
+            }
+          } 
+        }
+      }
+      rho.vector <- rho.vector[-1]
+      theta <- c(prop.vec, eta.vector, mu.vector, rho.vector)
     }
     return(theta)
   }
@@ -509,7 +580,7 @@ MixLCPA.EM <- function(Y, X, Xt, param, model){
         id <- which(is.na(Y[,1,t,1]) == FALSE)
         norm.prod[id,cls,t] <- dnorm(Y[id,1,t,1], mean = param$mu[1,cls,t], sd = param$sigma[1,1,cls,t])
       } else { 
-        norm.prod[,cls,t] <- a <- apply(Y[,1:P[1],t,1], 1, norm.density2, mean = param$mu[,cls,t], sigma = param$sigma[,,cls,t])
+        norm.prod[,cls,t] <- apply(Y[,1:P[1],t,1], 1, norm.density2, mean = param$mu[,cls,t], sigma = param$sigma[,,cls,t])
       } 
     }
   }   
@@ -520,7 +591,6 @@ MixLCPA.EM <- function(Y, X, Xt, param, model){
   for (t in 1:nt){
     pat.mat[,t] <- rep(1:nlvc, each = nlvc^(nt - t))
   } 
-  
   alpha <- array(0, c(N, nlvc, nt, npf)) 
   
   #for time point one: eta*norm*rho
@@ -737,35 +807,81 @@ MixLCPA.EM <- function(Y, X, Xt, param, model){
       output$singular <- singular.test
     } else {
       cat('NR failed...')
-      new.param <- param
+      output$loglik <- loglik   
+      new.param$beta <- param$beta
       new.param$beta.hessian <- beta.beta
       output$singular <- singular.test
     }
   }
   for (t in 1:nt){
     for (pf in 1:npf){
-      for (cls in 1:nlvc){
-        new.param$eta[cls,t,pf] <- sum(theta.pf.cls.t[,cls,t,pf]) / sum(theta.pf[,pf]) #sum theta_u_ct / sum theta_u
-      }
-    }
-  }
-  new.param$rho <- array(0,c(P[2], max(nrs), nlvc, nt))
-  tmp.rho.numo <- array(NA,c(P[2], max(nrs), nlvc, nt)) 
-  for (t in 1:nt){
-    for (p in 1:P[2]){
-      for (k in 1:nrs[p]){
-        obs <- which(Y[,p,t,2] == k)
-        mis <- which(is.na(Y[,p,t,2]) == TRUE) 
-        for (cls in 1:nlvc){ #sum observed (theta_ct * I(zipt=k)) + sum missing (theta_ct rho (m))
-          tmp.rho.numo[p,k,cls,t] <- sum(theta.cls.t[obs,cls,t], theta.cls.t[mis,cls,t]*param$rho[p,k,cls,t])
+      free <- which(is.na(constraint$eta[,t,pf]))
+      const <- sum(constraint$eta[-free,t,pf])
+      if (length(free) == 0){ # all elements are constrainted
+        new.param$eta[,t,pf] <- constraint$eta[,t,pf]
+      } else {
+        for (cls in 1:nlvc){
+          if (is.na(constraint$eta[cls,t,pf])){
+            new.param$eta[cls,t,pf] <- (1 - const)*sum(theta.pf.cls.t[,cls,t,pf]) / sum(theta.pf.cls.t[,free,t,pf]) #sum theta_u_ct / sum theta_u
+          } else {
+            new.param$eta[cls,t,pf] <- constraint$eta[cls,t,pf]
+          }
         }
       }
     }
   }
-  for (cls in 1:nlvc){
+  new.param$rho <- array(0,c(P[2], max(nrs), nlvc, nt))
+  tmp.rho.numo <- array(0,c(P[2], max(nrs), nlvc, nt)) 
+  if (param$rho.time == TRUE){
+    for (t in 1:nt){
+      for (p in 1:P[2]){
+        for (k in 1:nrs[p]){
+          obs <- which(Y[,p,t,2] == k)
+          mis <- which(is.na(Y[,p,t,2]) == TRUE) 
+          for (cls in 1:nlvc){ #sum observed (theta_ct * I(zipt=k)) + sum missing (theta_ct rho (m))
+            tmp.rho.numo[p,k,cls,t] <- sum(theta.cls.t[obs,cls,t], theta.cls.t[mis,cls,t]*param$rho[p,k,cls,t])
+          }
+        }
+      }
+    }
     for (p in 1:P[2]){
-      for (k in 1:nrs[p]){
-        new.param$rho[p,k,cls,] <- sum(tmp.rho.numo[p,k,cls,]) / sum(theta.cls[,cls]) #sum of sum over time whih is theta.cls
+      for (cls in 1:nlvc){ #sum observed (theta_ct * I(zipt=k)) + sum missing (theta_ct rho (m))
+        free <- which(is.na(constraint$rho[p,,cls,1])) # index of free parameters
+        if (length(free) == 0){ # all elements are constrainted
+          new.param$rho[p,,cls,] <- constraint$rho[p,,cls,1]
+        } else {       
+          const <- sum(constraint$rho[p,-free,cls,1])
+          for (k in free){
+            new.param$rho[p,k,cls,] <- (1 - const)*sum(tmp.rho.numo[p,k,cls,]) / sum(theta.cls.t[,cls,]) #sum of sum over time whih is theta.cls
+          } 
+          for (k in (1:nrs[p])[-free]){
+            new.param$rho[p,k,cls,] <- constraint$rho[p,k,cls,1]
+          }  
+        }
+      }
+    }
+  } else {
+    for (t in 1:nt){
+      for (p in 1:P[2]){
+        for (cls in 1:nlvc){ #sum observed (theta_ct * I(zipt=k)) + sum missing (theta_ct rho (m))
+          free <- which(is.na(constraint$rho[p,,cls,t])) # index of free parameters
+          const <- sum(constraint$rho[p,-free,cls,t])
+          if (length(free) == 0){ # all elements are constrainted
+            new.param$rho[p,,cls,t] <- constraint$rho[p,,cls,t]
+          } else {       
+            for (k in free){
+              obs <- which(Y[,p,t,2] == k)
+              mis <- which(is.na(Y[,p,t,2]) == TRUE) 
+              tmp.rho.numo[p,k,cls,t] <- sum(theta.cls.t[obs,cls,t], theta.cls.t[mis,cls,t]*param$rho[p,k,cls,t])
+            }
+            for (k in free){
+              new.param$rho[p,k,cls,t] <- (1 - const)*sum(tmp.rho.numo[p,k,cls,t]) / sum(theta.cls.t[,cls,t])  #sum of sum over time whih is theta.cls
+            } 
+            for (k in (1:nrs[p])[-free]){
+              new.param$rho[p,k,cls,t] <- constraint$rho[p,k,cls,t]
+            } 
+          }  
+        }
       }
     }
   }
@@ -812,6 +928,16 @@ MixLCPA.EM <- function(Y, X, Xt, param, model){
     for (cls in 1:nlvc){
       for (p in 1:P[1]){
         new.param$mu[p,cls,] <- sum(tmp.mu.numo[p,cls,]) / sum(tmp.denomo[cls,])
+      }
+    }
+  }
+  # mu-constraint #
+  for (p in 1:(P[1])){
+    for (t in 1:nt){
+      for (cls in 1:nlvc){
+        if (is.na(constraint$mu[p,cls,t]) == FALSE){
+          new.param$mu[p,cls,t] <- constraint$mu[p,cls,t]
+        }
       }
     }
   }
@@ -889,7 +1015,7 @@ MixLCPA.EM <- function(Y, X, Xt, param, model){
     for (cls in 1:nlvc){
       for (p in 1:P[1]){
         for (q in 1:P[1]){
-          new.param$sigma[p,q,cls,] <- sum(sigma.numo[p,q,,]) / sum(tmp.denomo)
+          new.param$sigma[p,q,cls,] <- sum(sigma.numo[p,q,cls,]) / sum(tmp.denomo[cls,])
         }
       } 
     }
@@ -902,8 +1028,7 @@ MixLCPA.EM <- function(Y, X, Xt, param, model){
   return(output)
 }
 
-#iterate through EM steps for MixLCPA model
-MixLCPA.EM.iteration <- function(Y, X, Xt, param, model){
+MixLCPA.EM.iteration <- function(Y, X, Xt, param, model, constraint = NULL){
   ## Variance component of Normal distribution is common for all latent classes
   ## The special case of MixLCPA.EM.iteration
   Y <- Y
@@ -928,6 +1053,17 @@ MixLCPA.EM.iteration <- function(Y, X, Xt, param, model){
   nrs <- model$nrs
   eps <- model$eps
   max.iter <- model$max.iter
+  if (is.null(constraint) == TRUE){
+    constraint <- list()
+    constraint$mu <- array(NA,c(model$P[1], model$nlvc, model$nt))
+    constraint$rho <- array(NA,c(model$P[2], max(model$nrs), model$nlvc, model$nt))
+    constraint$eta <- array(NA,c(model$nlvc, model$nt, model$npf))
+    constraint$prop <- rep(NA, model$npf)
+    constraint$beta <- matrix(NA, model$ncov + 1, model$npf)
+  } else {
+    constraint <- constraint
+  }
+  
   iter <- 1
   dif <- 1
   loglik <- 0
@@ -1027,102 +1163,166 @@ MixLCPA.EM.iteration <- function(Y, X, Xt, param, model){
     value <- tt + pf.effect
     return(value)  
   } 
-  param.invert <- function(param){
-    if (is.null(param$beta) == TRUE){
-      ncov <- 0
-    } else {
-      ncov <- dim(param$beta)[1] - 1
-      index.beta <- function(pf){
-        pf <- pf
-        tt <- 1:(ncov + 1) 
-        pf.effect <- (ncov + 1) * (pf - 1)
-        value <- tt + pf.effect
-        return(value)  
-      }
-    } 
+  param.invert <- function(param, constraint = NULL){
     param <- param
-    mean <- param$mu
-    sigma <- param$sigma 
-    if (param$rho.time == TRUE){
-      rho.length <- sum(nrs - 1) * nlvc
-    } else { 
-      rho.length <- sum(nrs - 1) * nt * nlvc
-    } 
-    if (param$mu.time == TRUE){
-      mu.length <- dim(param$mu)[1]*nlvc
-    } else { 
-      mu.length <- dim(param$mu)[1]*nlvc * nt
-    } 
-    if (param$sigma.time == TRUE){
-      sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2
-    } else { 
-      sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 * nt
-    } 
-    if (is.null(param$beta) == TRUE){
-      prop.length <- npf - 1
-    } else {
+    if (is.null(constraint) == TRUE){
+      if (param$rho.time == TRUE){
+        rho.length <- sum(nrs - 1) * nlvc
+      } else { 
+        rho.length <- sum(nrs - 1) * nt * nlvc
+      } 
+      if (param$mu.time == TRUE){
+        mu.length <- dim(param$mu)[1]*nlvc
+      } else { 
+        mu.length <- dim(param$mu)[1]*nlvc * nt
+      } 
       prop.length <- (ncov + 1) * (npf - 1) 
-    }
-    if (is.null(param$alpha) == TRUE){
-      eta.length <- (nlvc - 1) * nt * npf
-    } else {
-      eta.length <- (ncovt + 1) * (nlvc - 1) * nt * npf
-    }  
-    num.param <- prop.length + eta.length + mu.length + rho.length
-    theta <- rep(NA, num.param)
-    if (is.null(param$beta) == TRUE){
-      theta[index.prop] <- param$prop[2:npf]
-    } else {
-      for (pf in 2:npf){
-        theta[index.beta(pf - 1)] <- param$beta[,pf]
-      }
-    }
-    for (pf in 1:npf){
-      for (t in 1:nt){
-        theta[prop.length + index.eta(t,pf)] <- param$eta[1:(nlvc-1),t,pf] 
-      } 
-    }
-    if (param$mu.time == FALSE){
-      for (t in 1:nt){
-        for (p in 1:P[1]){
-          for (cls in 1:nlvc){
-            theta[prop.length + eta.length + index.mu(cls,t)] <- param$mu[,cls,t]
-          } 
+      if (is.null(param$alpha) == TRUE){
+        eta.length <- (nlvc - 1) * nt * npf
+      } else {
+        eta.length <- (ncovt + 1) * (nlvc - 1) * nt * npf
+      }  
+      num.param <- prop.length + eta.length + mu.length + rho.length
+      theta <- rep(NA, num.param)
+      if (ncov == 0){
+        theta[index.prop] <- param$prop[2:npf]
+      } else {
+        for (pf in 2:npf){
+          theta[index.beta(pf - 1)] <- param$beta[,pf]
         }
-      } 
-    } else {
-      for (p in 1:P[1]){
-        for (cls in 1:nlvc){
-          theta[prop.length + eta.length + index.mu(cls,1)] <- param$mu[,cls,1]
-        }   
       }
-    }
-    if (param$rho.time == FALSE){
-      for (t in 1:nt){
-        for (p in 1:P[2]){
-          for (cls in 1:nlvc){
-            theta[prop.length + eta.length + mu.length + index.rho(p,cls,t)] <- param$rho[p,1:(nrs[p]-1),cls,t]  
-          } 
-        }
-      } 
-    } else {
-      for (p in 1:P[2]){
-        for (cls in 1:nlvc){
-          theta[prop.length + eta.length + mu.length + index.rho(p,cls,1)] <- param$rho[p,1:(nrs[p]-1),cls,1]  
+      for (pf in 1:npf){
+        for (t in 1:nt){
+          theta[prop.length + index.eta(t,pf)] <- param$eta[1:(nlvc-1),t,pf] 
         } 
       }
+      if (param$mu.time == FALSE){
+        for (t in 1:nt){
+          for (cls in 1:nlvc){
+            theta[prop.length + eta.length + index.mu(cls,t)] <- param$mu[,cls,t]
+          }
+        } 
+      } else {
+        for (p in 1:P[1]){
+          for (cls in 1:nlvc){
+            theta[prop.length + eta.length + index.mu(cls,1)] <- param$mu[,cls,1]
+          }   
+        }
+      }
+      if (param$rho.time == FALSE){
+        for (t in 1:nt){
+          for (p in 1:P[2]){
+            for (cls in 1:nlvc){
+              theta[prop.length + eta.length + mu.length + index.rho(p,cls,t)] <- param$rho[p,1:(nrs[p]-1),cls,t]  
+            } 
+          }
+        } 
+      } else {
+        for (p in 1:P[2]){
+          for (cls in 1:nlvc){
+            theta[prop.length + eta.length + mu.length + index.rho(p,cls,1)] <- param$rho[p,1:(nrs[p]-1),cls,1]  
+          } 
+        }
+      }
+    } else {
+      constraint <- constraint
+      rho.length <- 0
+      if (param$rho.time == FALSE){
+        for (t in 1:nt){
+          for (cls in 1:nlvc){
+            for (p in 1:P[2]){
+              aa <- sum(is.na(constraint$rho[p,,cls,t]))
+              rho.length <- rho.length + aa - 1 
+            }
+          }
+        }
+      } else { 
+        for (cls in 1:nlvc){
+          for (p in 1:P[2]){
+            aa <- sum(is.na(constraint$rho[p,,cls,1]))
+            if (aa !=0 ){
+              rho.length <- rho.length + aa - 1 
+            }
+          }
+        }
+      } 
+      eta.length <- 0
+      for (pf in 1:npf){
+        for (t in 1:nt){
+          aa <- sum(is.na(constraint$eta[,t,pf]))
+          if (aa !=0 ){
+            eta.length <- eta.length + aa - 1 
+          }   
+        }
+      }
+      if (param$mu.time == TRUE){
+        mu.length <- dim(param$mu)[1]*nlvc
+      } else { 
+        mu.length <- dim(param$mu)[1]*nlvc * nt
+      } 
+      prop.length <- (ncov + 1) * (npf - 1) 
+      num.param <- prop.length + eta.length + mu.length + rho.length
+      if (ncov == 0){
+        prop.vec <- param$prop[2:npf]
+      } else {
+        prop.vec <- 0
+        for (pf in 2:npf){
+          prop.vec <- c(prop.vec, param$beta[,pf])
+        }
+        prop.vec <- prop.vec[-1]
+      }
+      eta.vector <- 0
+      for (pf in 1:npf){
+        for (t in 1:nt){
+          id <- is.na(constraint$eta[,t,pf])
+          if (sum(id) > 0){
+            eta.vector <- c(eta.vector, param$eta[which(id)[-sum(id)],t,pf])
+          }
+        }
+      }
+      eta.vector <- eta.vector[-1]
+      if (param$mu.time == FALSE){
+        mu.vector <- as.vector(param$mu)
+      } else {
+        mu.vector <- as.vector(param$mu[,,1])
+      }
+      rho.vector <- 0
+      if (param$rho.time == FALSE){
+        for (t in 1:nt){
+          for (cls in 1:nlvc){
+            for (p in 1:P[2]){
+              id <- is.na(constraint$rho[p,1:nrs[p],cls,t])
+              if (sum(id) > 0){
+                rho.vector <- c(rho.vector, param$rho[p,which(id)[-sum(id)],cls,t])
+              }
+            } 
+          }
+        } 
+      } else {
+        for (cls in 1:nlvc){
+          for (p in 1:P[2]){
+            id <- is.na(constraint$rho[p,1:nrs[p],cls,1])
+            if (sum(id) > 0){
+              rho.vector <- c(rho.vector, param$rho[p,which(id)[-sum(id)],cls,1])
+            }
+          } 
+        }
+      }
+      rho.vector <- rho.vector[-1]
+      theta <- c(prop.vec, eta.vector, mu.vector, rho.vector)
     }
     return(theta)
   }
   output$redflag <- FALSE  
   while (dif >= eps & iter != (max.iter + 1)){
-    tmp <- MixLCPA.EM(Y, X, Xt, param, model)
+    tmp <- MixLCPA.EM(Y, X, Xt, param, model, constraint)
+    new.loglik <- tmp$loglik 
     if (tmp$singular == TRUE){
       new.param <- param  
+      output$redflag <- TRUE  
       break
     } else {
       new.param <- tmp$param
-      new.loglik <- tmp$loglik 
       dif.loglik <- new.loglik - loglik
       if ((dif.loglik < 0) & (iter > 2)){
         cat('...Loglik decreased...something is wrong', '\n') 
@@ -1153,7 +1353,7 @@ MixLCPA.EM.iteration <- function(Y, X, Xt, param, model){
 }
 
 # Random starting function #
-MixLCPA.ran.start <- function(Y, model){
+MixLCPA.ran.start <- function(Y, model, constraint){
   Y <- Y
   model <- model
   max.iter <- model$max.iter
@@ -1164,6 +1364,13 @@ MixLCPA.ran.start <- function(Y, model){
   npf <- model$npf   
   nrs <- model$nrs
   ncov <- model$ncov
+  if (is.null(constraint) == TRUE){
+    constraint <- list()
+    constraint$rho <- array(NA,c(model$P[2], max(model$nrs), model$nlvc, model$nt))
+    constraint$eta <- array(NA,c(model$nlvc, model$nt, model$npf))
+  } else{
+    constraint <- constraint
+  }
   rep <- 1
   flag <- 0
   inival <- list()
@@ -1203,7 +1410,7 @@ MixLCPA.ran.start <- function(Y, model){
     inival$prop <- tmpprop / sum(tmpprop)
     ncovt <- 0
     ncov <- 0
-    tmp <- MixLCPA.EM.iteration(Y = Y, X = NULL, Xt = NULL, param = inival, model)
+    tmp <- MixLCPA.EM.iteration(Y = Y, X = NULL, Xt = NULL, param = inival, model, constraint)
     if (tmp$redflag == FALSE){
       output[[rep]] <- tmp$param
       logliks[[rep]] <- tmp$loglik
@@ -1221,7 +1428,7 @@ MixLCPA.ran.start <- function(Y, model){
 # Hessian matrix for MixLCPA #
 ##############################
 
-MixLCPA.Hessian <- function(Y, X, param, model){
+MixLCPA.Hessian <- function(Y, X, param, model, constraint){
   Y <- Y
   X <- X
   param <- param  
@@ -1244,15 +1451,18 @@ MixLCPA.Hessian <- function(Y, X, param, model){
   nrs <- model$nrs
   eps <- model$eps
   max.iter <- model$max.iter
+  if (is.null(constraint) == TRUE){
+    constraint <- list()
+    constraint$rho <- array(NA,c(model$P[2], max(model$nrs), model$nlvc, model$nt))
+    constraint$eta <- array(NA,c(model$nlvc, model$nt, model$npf))
+  } else{
+    constraint <- constraint
+  }
   
   sigma <- param$sigma 
   P <- c(dim(param$mu)[1],dim(param$rho)[1]) 
   npf <- length(param$prop)
-  if (P[2] > 1){
-    nrs <- apply(param$rho[,,1,1] > 0, 1, sum)
-  } else {
-    nrs <- length(param$rho[,,1,1])
-  } 
+  
   # conversion fns
   alpha.convert <- function(vector){ 
     alpha <- array(0, c(ncovt+1, ncls, npf))
@@ -1369,100 +1579,157 @@ MixLCPA.Hessian <- function(Y, X, param, model){
     value <- tt + pf.effect
     return(value)  
   } 
-  param.invert <- function(param){
-    if (is.null(param$beta) == TRUE){
-      ncov <- 0
-    } else {
-      ncov <- dim(param$beta)[1] - 1
-      index.beta <- function(pf){
-        pf <- pf
-        tt <- 1:(ncov + 1) 
-        pf.effect <- (ncov + 1) * (pf - 1)
-        value <- tt + pf.effect
-        return(value)  
-      }
-    } 
+  param.invert <- function(param, constraint = NULL){
     param <- param
-    P <- c(dim(param$mu)[1],dim(param$rho)[1])
-    nlvc <- dim(param$rho)[3] 
-    nt <- dim(param$mu)[3]
-    if (is.na(nt) == TRUE){
-      nt <- 1
-    } 
-    npf <- length(param$prop)
-    mean <- param$mu
-    sigma <- param$sigma 
-    if (param$rho.time == TRUE){
-      rho.length <- sum(nrs - 1) * nlvc
-    } else { 
-      rho.length <- sum(nrs - 1) * nt * nlvc
-    } 
-    if (param$mu.time == TRUE){
-      mu.length <- dim(param$mu)[1]*nlvc
-    } else { 
-      mu.length <- dim(param$mu)[1]*nlvc * nt
-    } 
-    if (param$sigma.time == TRUE){
-      sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2
-    } else { 
-      sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 * nt
-    } 
-    if (is.null(param$beta) == TRUE){
-      prop.length <- npf - 1
-    } else {
+    if (is.null(constraint) == TRUE){
+      if (param$rho.time == TRUE){
+        rho.length <- sum(nrs - 1) * nlvc
+      } else { 
+        rho.length <- sum(nrs - 1) * nt * nlvc
+      } 
+      if (param$mu.time == TRUE){
+        mu.length <- dim(param$mu)[1]*nlvc
+      } else { 
+        mu.length <- dim(param$mu)[1]*nlvc * nt
+      } 
       prop.length <- (ncov + 1) * (npf - 1) 
-    }
-    if (is.null(param$alpha) == TRUE){
-      eta.length <- (nlvc - 1) * nt * npf
-    } else {
-      eta.length <- (ncovt + 1) * (nlvc - 1) * nt * npf
-    }  
-    num.param <- prop.length + eta.length + mu.length + rho.length
-    theta <- rep(NA, num.param)
-    if (is.null(param$beta) == TRUE){
-      theta[index.prop] <- param$prop[2:npf]
-    } else {
-      for (pf in 2:npf){
-        theta[index.beta(pf - 1)] <- param$beta[,pf]
-      }
-    }
-    for (pf in 1:npf){
-      for (t in 1:nt){
-        theta[prop.length + index.eta(t,pf)] <- param$eta[1:(nlvc-1),t,pf] 
-      } 
-    }
-    if (param$mu.time == FALSE){
-      for (t in 1:nt){
-        for (p in 1:P[1]){
-          for (cls in 1:nlvc){
-            theta[prop.length + eta.length + index.mu(cls,t)] <- param$mu[,cls,t]
-          } 
+      if (is.null(param$alpha) == TRUE){
+        eta.length <- (nlvc - 1) * nt * npf
+      } else {
+        eta.length <- (ncovt + 1) * (nlvc - 1) * nt * npf
+      }  
+      num.param <- prop.length + eta.length + mu.length + rho.length
+      theta <- rep(NA, num.param)
+      if (ncov == 0){
+        theta[index.prop] <- param$prop[2:npf]
+      } else {
+        for (pf in 2:npf){
+          theta[index.beta(pf - 1)] <- param$beta[,pf]
         }
-      } 
-    } else {
-      for (p in 1:P[1]){
-        for (cls in 1:nlvc){
-          theta[prop.length + eta.length + index.mu(cls,1)] <- param$mu[,cls,1]
-        }   
       }
-    }
-    if (param$rho.time == FALSE){
-      for (t in 1:nt){
-        for (p in 1:P[2]){
-          for (cls in 1:nlvc){
-            theta[prop.length + eta.length + mu.length + index.rho(p,cls,t)] <- param$rho[p,1:(nrs[p]-1),cls,t]  
-          } 
-        }
-      } 
-    } else {
-      for (p in 1:P[2]){
-        for (cls in 1:nlvc){
-          theta[prop.length + eta.length + mu.length + index.rho(p,cls,1)] <- param$rho[p,1:(nrs[p]-1),cls,1]  
+      for (pf in 1:npf){
+        for (t in 1:nt){
+          theta[prop.length + index.eta(t,pf)] <- param$eta[1:(nlvc-1),t,pf] 
         } 
       }
+      if (param$mu.time == FALSE){
+        for (t in 1:nt){
+          for (cls in 1:nlvc){
+            theta[prop.length + eta.length + index.mu(cls,t)] <- param$mu[,cls,t]
+          }
+        } 
+      } else {
+        for (p in 1:P[1]){
+          for (cls in 1:nlvc){
+            theta[prop.length + eta.length + index.mu(cls,1)] <- param$mu[,cls,1]
+          }   
+        }
+      }
+      if (param$rho.time == FALSE){
+        for (t in 1:nt){
+          for (p in 1:P[2]){
+            for (cls in 1:nlvc){
+              theta[prop.length + eta.length + mu.length + index.rho(p,cls,t)] <- param$rho[p,1:(nrs[p]-1),cls,t]  
+            } 
+          }
+        } 
+      } else {
+        for (p in 1:P[2]){
+          for (cls in 1:nlvc){
+            theta[prop.length + eta.length + mu.length + index.rho(p,cls,1)] <- param$rho[p,1:(nrs[p]-1),cls,1]  
+          } 
+        }
+      }
+    } else {
+      constraint <- constraint
+      rho.length <- 0
+      if (param$rho.time == FALSE){
+        for (t in 1:nt){
+          for (cls in 1:nlvc){
+            for (p in 1:P[2]){
+              aa <- sum(is.na(constraint$rho[p,,cls,t]))
+              rho.length <- rho.length + aa - 1 
+            }
+          }
+        }
+      } else { 
+        for (cls in 1:nlvc){
+          for (p in 1:P[2]){
+            aa <- sum(is.na(constraint$rho[p,,cls,1]))
+            if (aa !=0 ){
+              rho.length <- rho.length + aa - 1 
+            }
+          }
+        }
+      } 
+      eta.length <- 0
+      for (pf in 1:npf){
+        for (t in 1:nt){
+          aa <- sum(is.na(constraint$eta[,t,pf]))
+          if (aa !=0 ){
+            eta.length <- eta.length + aa - 1 
+          }   
+        }
+      }
+      if (param$mu.time == TRUE){
+        mu.length <- dim(param$mu)[1]*nlvc
+      } else { 
+        mu.length <- dim(param$mu)[1]*nlvc * nt
+      } 
+      prop.length <- (ncov + 1) * (npf - 1) 
+      num.param <- prop.length + eta.length + mu.length + rho.length
+      if (ncov == 0){
+        prop.vec <- param$prop[2:npf]
+      } else {
+        prop.vec <- 0
+        for (pf in 2:npf){
+          prop.vec <- c(prop.vec, param$beta[,pf])
+        }
+        prop.vec <- prop.vec[-1]
+      }
+      eta.vector <- 0
+      for (pf in 1:npf){
+        for (t in 1:nt){
+          id <- is.na(constraint$eta[,t,pf])
+          if (sum(id) > 0){
+            eta.vector <- c(eta.vector, param$eta[which(id)[-sum(id)],t,pf])
+          }
+        }
+      }
+      eta.vector <- eta.vector[-1]
+      if (param$mu.time == FALSE){
+        mu.vector <- as.vector(param$mu)
+      } else {
+        mu.vector <- as.vector(param$mu[,,1])
+      }
+      rho.vector <- 0
+      if (param$rho.time == FALSE){
+        for (t in 1:nt){
+          for (cls in 1:nlvc){
+            for (p in 1:P[2]){
+              id <- is.na(constraint$rho[p,1:nrs[p],cls,t])
+              if (sum(id) > 0){
+                rho.vector <- c(rho.vector, param$rho[p,which(id)[-sum(id)],cls,t])
+              }
+            } 
+          }
+        } 
+      } else {
+        for (cls in 1:nlvc){
+          for (p in 1:P[2]){
+            id <- is.na(constraint$rho[p,1:nrs[p],cls,1])
+            if (sum(id) > 0){
+              rho.vector <- c(rho.vector, param$rho[p,which(id)[-sum(id)],cls,1])
+            }
+          } 
+        }
+      }
+      rho.vector <- rho.vector[-1]
+      theta <- c(prop.vec, eta.vector, mu.vector, rho.vector)
     }
     return(theta)
   }
+  
   new.param <- param
   output <- list()
   if (ncov == 0){
@@ -1736,21 +2003,40 @@ MixLCPA.Hessian <- function(Y, X, param, model){
         }
       }
     }
-    beta.rho <- matrix(0,prop.length, rho.length)
+    beta.rho <- matrix(NA,prop.length, rho.length)
     for (pf in 2:npf){
       for (cls in 1:nlvc){
         for (p in 1:P[2]){
-          const <- cbind(diag(1,nrs[p]-1),rep(-1,nrs[p]-1)) 
           if (param$rho.time == FALSE){
             for (t in 1:nt){
-              beta.rho[index.beta(pf - 1), index.rho(p,cls,t)] <- beta.rho.element[,pf - 1,p,1:nrs[p],cls,t] %*% t(const)     
+              c2 <- is.na(constraint$rho[p,,cls,t])
+              nlvc2 <- sum(c2)
+              if (nlvc2 != 0){
+                const.2 <- cbind(diag(1, nlvc2-1), rep(-1, nlvc2-1)) #### HERE
+                beta.rho[index.beta(pf - 1), index.rho(p,cls,t)[which(c2)[-nlvc2]]] <- beta.rho.element[,pf - 1,p,which(c2),cls,t] %*% t(const.2)     
+              }   
             }  
           } else {
-            beta.rho[index.beta(pf - 1), index.rho(p,cls,1)] <- apply(beta.rho.element[,pf - 1,p,1:nrs[p],cls,], c(1,2), sum) %*% t(const)      
+            c2 <- is.na(constraint$rho[p,,cls,1])
+            nlvc2 <- sum(c2)
+            if (nlvc2 != 0){
+              const.2 <- cbind(diag(1, nlvc2-1), rep(-1, nlvc2-1)) #### HERE
+              beta.rho[index.beta(pf - 1), index.rho(p,cls,1)[which(c2)[-nlvc2]]] <- apply(beta.rho.element[,pf - 1,p,which(c2),cls,], c(1,2), sum) %*% t(const.2)      
+            }   
           }
         }
       }
     }
+    rhoid <- 0 
+    for (col in 1:dim(beta.rho)[2]){
+      rowid <- is.na(beta.rho[,col]) == FALSE
+      if (sum(rowid) > 0){
+        rhoid <- c(rhoid, col)      
+      }
+    }
+    rhoid <- rhoid[-1]
+    beta.rho <- beta.rho[,rhoid]
+    
     # Hessian matrix : beta-eta block #
     beta.eta.element <- array(0, c(ncov+1, npf - 1, nlvc, nt, npf))
     for (q in 1:(ncov+1)){
@@ -1768,16 +2054,28 @@ MixLCPA.Hessian <- function(Y, X, param, model){
         }
       }
     }
-    beta.eta <- matrix(0, prop.length, eta.length)   
+    beta.eta <- matrix(NA, prop.length, eta.length)   
     for (t in 1:nt){
       for (pf1 in 2:npf){
         for (pf2 in 1:npf){ 
-          const.2 <- cbind(diag(1,nlvc - 1),rep(-1,nlvc - 1))
-          tmp <- beta.eta.element[,pf1 - 1,,t,pf2] %*% t(const.2)
-          beta.eta[index.beta(pf1 - 1), index.eta(t,pf2)] <- tmp
+          c2 <- is.na(constraint$eta[,t,pf2])
+          nlvc2 <- sum(c2)
+          if (nlvc2 != 0){
+            const.2 <- cbind(diag(1, nlvc2-1), rep(-1, nlvc2-1)) #### HERE
+            beta.eta[index.beta(pf1 - 1), index.eta(t,pf2)[which(c2)[-nlvc2]]] <- beta.eta.element[,pf1 - 1,which(c2),t,pf2] %*% t(const.2)
+          }    
         }
       }
     }
+    etaid <- 0 
+    for (col in 1:dim(beta.eta)[2]){
+      rowid <- is.na(beta.eta[,col]) == FALSE
+      if (sum(rowid) > 0){
+        etaid <- c(etaid, col)      
+      }
+    }
+    etaid <- etaid[-1]
+    beta.eta <- beta.eta[,etaid]
   } else {
     # Hessian matrix : gamma-mu block #
     gamma.mu.element <- array(0, c(npf, P[1], nlvc, nt))
@@ -1829,16 +2127,28 @@ MixLCPA.Hessian <- function(Y, X, param, model){
         }
       }
     } 
-    gamma.eta <- matrix(0, prop.length, eta.length)
-    for (pf1 in 1:npf){   
-      for (t in 1:nt){
-        for (pf2 in 1:npf){
-          constr.1 <- cbind(diag(1, npf - 1), rep(-1, npf - 1)) 
-          constr.2 <- cbind(diag(1, nlvc - 1), rep(-1, nlvc - 1))   
-          gamma.eta[index.prop, index.eta(t, pf2)] <- constr.1 %*% gamma.eta.element[,,t,pf2] %*% t(constr.2)       
+    gamma.eta <- matrix(NA, prop.length, eta.length)
+    for (t in 1:nt){
+      for (pf in 1:npf){
+        const.1 <- cbind(diag(1, npf - 1), rep(-1, npf - 1)) 
+        c2 <- is.na(constraint$eta[,t,pf])
+        nlvc2 <- sum(c2)
+        if (nlvc2 != 0){
+          const.2 <- cbind(diag(1, nlvc2-1), rep(-1, nlvc2-1)) #### HERE
+          gamma.eta[index.prop, index.eta(t,pf)[which(c2)[-nlvc2]]] <- const.1 %*% gamma.eta.element[,which(c2),t,pf] %*% t(const.2)       
         }
       }
     } 
+    etaid <- 0 
+    for (col in 1:dim(gamma.eta)[2]){
+      rowid <- is.na(gamma.eta[,col]) == FALSE
+      if (sum(rowid) > 0){
+        etaid <- c(etaid, col)      
+      }
+    }
+    etaid <- etaid[-1]
+    gamma.eta <- gamma.eta[,etaid]
+    
     gamma.rho.element <- array(0, c(npf, P[2], max(nrs), nlvc, nt)) 
     for (pf in 1:npf){
       for (t in 1:nt){
@@ -1852,28 +2162,45 @@ MixLCPA.Hessian <- function(Y, X, param, model){
         }
       }
     } 
-    gamma.rho <- matrix(0, prop.length, rho.length)
-    consta.1 <- cbind(diag(1, npf - 1), rep(-1, npf - 1)) 
+    gamma.rho <- matrix(NA, prop.length, rho.length)
+    const.1 <- cbind(diag(1, npf - 1), rep(-1, npf - 1)) 
     if (param$rho.time == FALSE){
       for (t in 1:nt){
         for (cls in 1:nlvc){     
           for (p in 1:P[2]){
-            consta.2 <- cbind(diag(1, nrs[p] - 1), rep(-1, nrs[p] - 1)) 
-            gamma.rho[index.prop, index.rho(p,cls,t)] <- consta.1 %*% gamma.rho.element[,p,1:nrs[p],cls,t] %*% t(consta.2)
+            c2 <- is.na(constraint$rho[p,,cls,t])
+            nlvc2 <- sum(c2)
+            if (nlvc2 != 0){
+              const.2 <- cbind(diag(1, nlvc2 - 1), rep(-1, nlvc2 - 1)) 
+              gamma.rho[index.prop, index.rho(p,cls,t)[which(c2)[-nlvc2]]] <- const.1 %*% gamma.rho.element[,p,which(c2),cls,t] %*% t(const.2)
+            }  
           }
         }
       }
     } else {
       for (cls in 1:nlvc){     
         for (p in 1:P[2]){
-          consta.2 <- cbind(diag(1, nrs[p] - 1), rep(-1, nrs[p] - 1)) 
-          gamma.rho[index.prop, index.rho(p,cls,1)] <- consta.1 %*% apply(gamma.rho.element[,p,1:nrs[p],cls,], c(1,2), sum) %*% t(consta.2)
+          c2 <- is.na(constraint$rho[p,,cls,t])
+          nlvc2 <- sum(c2)
+          if (nlvc2 != 0){
+            const.2 <- cbind(diag(1, nlvc2 - 1), rep(-1, nlvc2 - 1)) 
+            gamma.rho[index.prop, index.rho(p,cls,1)[which(c2)[-nlvc2]]] <- const.1 %*% apply(gamma.rho.element[,p,which(c2),cls,], c(1,2), sum) %*% t(const.2)
+          }   
         }
       }
     } 
+    rhoid <- 0 
+    for (col in 1:dim(gamma.rho)[2]){
+      rowid <- is.na(gamma.rho[,col]) == FALSE
+      if (sum(rowid) > 0){
+        rhoid <- c(rhoid, col)      
+      }
+    }
+    rhoid <- rhoid[-1]
+    gamma.rho <- gamma.rho[,rhoid]
   }
   
-  # Hessian matrix : mu-mu block ### HERER ###
+  # Hessian matrix : mu-mu block #
   mu.mu.element <- array(0, c(P[1], nlvc, nt, P[1], nlvc, nt))
   for (t1 in 1:nt){
     for (t2 in 1:nt){
@@ -1943,7 +2270,7 @@ MixLCPA.Hessian <- function(Y, X, param, model){
           if (cls1 == cls2 & t1 == t2){
             for (p2 in 1:P[1]){
               for (p1 in 1:P[2]){
-                for (k in 1:nrs[p2]){ 
+                for (k in 1:nrs[p1]){ 
                   obs <- which(is.na(Y[,p2,t2,1]) == FALSE, Y[,p1,t1,2] == k) 
                   rho.mu.element[p1,k,cls1,t1,p2,cls2,t2] <- sum( post.cls.t[obs,cls1,t1]*(1 - post.cls.t[obs,cls2,t2])*(Y[obs,p2,t2,1]-param$mu[p2,cls2,t2])) / (param$rho[p1,k,cls1,t1]*param$sigma[p2,p2,cls2,t2])
                 }
@@ -1952,7 +2279,7 @@ MixLCPA.Hessian <- function(Y, X, param, model){
           } else if (cls1 != cls2 & t1 == t2){
             for (p2 in 1:P[1]){
               for (p1 in 1:P[2]){
-                for (k in 1:nrs[p2]){ 
+                for (k in 1:nrs[p1]){ 
                   obs <- which(is.na(Y[,p2,t2,1]) == FALSE, Y[,p1,t1,2] == k) 
                   rho.mu.element[p1,k,cls1,t1,p2,cls2,t2] <- sum( -post.cls.t[obs,cls1,t1]*post.cls.t[obs,cls2,t2]*(Y[obs,p2,t2,1]-param$mu[p2,cls2,t2]) ) / (param$rho[p1,k,cls1,t1]*param$sigma[p2,p2,cls2,t2])
                 }
@@ -1961,7 +2288,7 @@ MixLCPA.Hessian <- function(Y, X, param, model){
           } else {
             for (p2 in 1:P[1]){
               for (p1 in 1:P[2]){
-                for (k in 1:nrs[p2]){ 
+                for (k in 1:nrs[p1]){ 
                   obs <- which(is.na(Y[,p2,t2,1]) == FALSE, Y[,p1,t1,2] == k) 
                   rho.mu.element[p1,k,cls1,t1,p2,cls2,t2] <- sum( (post.cls1.t1.cls2.t2[obs,cls1,t1,cls2,t2] - post.cls.t[obs,cls1,t1]*post.cls.t[obs,cls2,t2])*(Y[obs,p2,t2,1]-param$mu[p2,cls2,t2]) ) / (param$rho[p1,k,cls1,t1]*param$sigma[p2,p2,cls2,t2])
                 }
@@ -1972,15 +2299,19 @@ MixLCPA.Hessian <- function(Y, X, param, model){
       }
     }
   }
-  rho.mu <- matrix(0, rho.length, mu.length)
+  rho.mu <- matrix(NA, rho.length, mu.length)
   if (param$rho.time == FALSE & param$mu.time == FALSE){
     for (t1 in 1:nt){
       for (t2 in 1:nt){
         for (cls2 in 1:nlvc){
           for (cls1 in 1:nlvc){ 
-            for (p in 1:P[2]){    
-              const <- cbind(diag(1, nrs[p]-1), rep(-1, nrs[p]-1))
-              rho.mu[index.rho(p, cls1, t1), index.mu(cls2,t2)] <- const %*% rho.mu.element[p,1:nrs[p],cls1,t1,,cls2,t2]
+            for (p in 1:P[2]){      
+              c1 <- is.na(constraint$rho[p,,cls1,t1])
+              nlvc1 <- sum(c1)            
+              if (nlvc1 != 0){
+                const.1 <- cbind(diag(1, nlvc1-1), rep(-1, nlvc1-1)) 
+                rho.mu[index.rho(p, cls1, t1)[which(c1)[-nlvc1]], index.mu(cls2,t2)] <- const.1 %*% rho.mu.element[p,which(c1),cls1,t1,,cls2,t2]
+              }  
             }
           }
         }
@@ -1990,9 +2321,13 @@ MixLCPA.Hessian <- function(Y, X, param, model){
     for (t1 in 1:nt){
       for (cls2 in 1:nlvc){
         for (cls1 in 1:nlvc){ 
-          for (p in 1:P[2]){    
-            const <- cbind(diag(1, nrs[p]-1), rep(-1, nrs[p]-1))
-            rho.mu[index.rho(p, cls1, t1), index.mu(cls2,1)] <- const %*% apply(rho.mu.element[p,1:nrs[p],cls1,t1,,cls2,], c(1,2), sum)
+          for (p in 1:P[2]){      
+            c1 <- is.na(constraint$rho[p,,cls1,t1])
+            nlvc1 <- sum(c1)            
+            if (nlvc1 != 0){
+              const.1 <- cbind(diag(1, nlvc1-1), rep(-1, nlvc1-1)) 
+              rho.mu[index.rho(p, cls1, t1)[which(c1)[-nlvc1]], index.mu(cls2,1)] <- const.1 %*% apply(rho.mu.element[p,which(c1),cls1,t1,,cls2,], c(1,2), sum)
+            }  
           }
         }
       }
@@ -2002,8 +2337,12 @@ MixLCPA.Hessian <- function(Y, X, param, model){
       for (cls2 in 1:nlvc){
         for (cls1 in 1:nlvc){ 
           for (p in 1:P[2]){    
-            const <- cbind(diag(1, nrs[p]-1), rep(-1, nrs[p]-1))
-            rho.mu[index.rho(p, cls1, 1), index.mu(cls2,t2)] <- const %*% apply(rho.mu.element[p,1:nrs[p],cls1,,,cls2,t2], c(1,3), sum)
+            c1 <- is.na(constraint$rho[p,,cls1,1])
+            nlvc1 <- sum(c1)            
+            if (nlvc1 != 0){
+              const.1 <- cbind(diag(1, nlvc1-1), rep(-1, nlvc1-1)) 
+              rho.mu[index.rho(p1,cls1,t1)[which(c1)[-nlvc1]], index.mu(cls2,t2)] <- const.1 %*% apply(rho.mu.element[p,which(c1),cls1,,,cls2,t2], c(1,3), sum)
+            }  
           }
         }
       }
@@ -2012,12 +2351,26 @@ MixLCPA.Hessian <- function(Y, X, param, model){
     for (cls2 in 1:nlvc){
       for (cls1 in 1:nlvc){ 
         for (p in 1:P[2]){    
-          const <- cbind(diag(1, nrs[p]-1), rep(-1, nrs[p]-1))
-          rho.mu[index.rho(p, cls1, 1), index.mu(cls2,1)] <- const %*% apply(rho.mu.element[p,1:nrs[p],cls1,,,cls2,], c(1,3), sum)
+          c1 <- is.na(constraint$rho[p,,cls1,1])
+          nlvc1 <- sum(c1)            
+          if (nlvc1 != 0){
+            const.1 <- cbind(diag(1, nlvc1-1), rep(-1, nlvc1-1)) 
+            rho.mu[index.rho(p, cls1, 1), index.mu(cls2,1)] <- const.1 %*% apply(rho.mu.element[p,which(c1),cls1,,,cls2,], c(1,3), sum)
+          }
         }
       }
     }
   }  
+  rhoid <- 0 
+  for (row in 1:dim(rho.mu)[1]){
+    id <- is.na(rho.mu[row,]) == FALSE
+    if (sum(id) > 0){
+      rhoid <- c(rhoid, row)      
+    }
+  }
+  rhoid <- rhoid[-1]
+  rho.mu <- rho.mu[rhoid,]
+  
   eta.mu.element <- array(0, c(nlvc, nt, npf, P[1], nlvc, nt))
   for (pf in 1:npf){
     for (t1 in 1:nt){
@@ -2039,21 +2392,34 @@ MixLCPA.Hessian <- function(Y, X, param, model){
       }
     }
   }
-  eta.mu <- matrix(0, eta.length, mu.length)
-  constr <- cbind(diag(1, nlvc-1), rep(-1, nlvc - 1))
+  eta.mu <- matrix(NA, eta.length, mu.length)
   for (pf in 1:npf){
     for (t1 in 1:nt){
-      for (t2 in 1:nt){
-        for (cls2 in 1:nlvc){
-          if (param$rho.time == FALSE){
-            eta.mu[index.eta(t1,pf), index.mu(cls2,t2)] <- constr %*% eta.mu.element[,t1,pf,,cls2,t2] 
-          } else {
-            eta.mu[index.eta(t1,pf), index.mu(cls2,1)] <- constr %*% apply(eta.mu.element[,t1,pf,,cls2,], c(1,2), sum) 
+      c1 <- is.na(constraint$eta[,t1,pf])
+      nlvc1 <- sum(c1)
+      if (nlvc1 != 0){
+        const.1 <- cbind(diag(1, nlvc1-1), rep(-1, nlvc1-1)) #### HERE
+        for (t2 in 1:nt){
+          for (cls2 in 1:nlvc){
+            if (param$mu.time == FALSE){
+              eta.mu[index.eta(t1,pf)[which(c1)[-nlvc1]], index.mu(cls2,t2)] <- const.1 %*% eta.mu.element[which(c1),t1,pf,,cls2,t2] 
+            } else {
+              eta.mu[index.eta(t1,pf)[which(c1)[-nlvc1]], index.mu(cls2,1)] <- const.1 %*% apply(eta.mu.element[which(c1),t1,pf,,cls2,], c(1,2), sum) 
+            }    
           }
         }
       }
     }
   }
+  etaid <- 0 
+  for (row in 1:dim(eta.mu)[1]){
+    rowid <- is.na(eta.mu[row,]) == FALSE
+    if (sum(rowid) > 0){
+      etaid <- c(etaid, row)      
+    }
+  }
+  etaid <- etaid[-1]
+  eta.mu <- eta.mu[etaid,]
   
   # Hessian matrix : eta-eta block # 
   eta.eta.element <- array(NA, c(nlvc, nlvc, nt, nt, npf, npf))
@@ -2087,16 +2453,32 @@ MixLCPA.Hessian <- function(Y, X, param, model){
     }
   }
   eta.eta <- matrix(NA, eta.length, eta.length)
-  const.1 <- cbind(diag(1, nlvc-1), rep(-1, nlvc-1))
   for (t1 in 1:nt){
     for (t2 in 1:nt){
       for (pf1 in 1:npf){
         for (pf2 in 1:npf){
-          eta.eta[index.eta(t1, pf1), index.eta(t2, pf2)] <- const.1 %*% eta.eta.element[,,t1,t2,pf1,pf2] %*% t(const.1)
+          c1 <- is.na(constraint$eta[,t1,pf1])
+          c2 <- is.na(constraint$eta[,t2,pf2]) #### HERE
+          nlvc1 <- sum(c1) ; nlvc2 <- sum(c2)
+          if (nlvc1*nlvc2 != 0){
+            const.1 <- cbind(diag(1, nlvc1-1), rep(-1, nlvc1-1)) #### HERE
+            const.2 <- cbind(diag(1, nlvc2-1), rep(-1, nlvc2-1))
+            eta.eta[index.eta(t1, pf1)[which(c1)[-nlvc1]], index.eta(t2, pf2)[which(c2)[-nlvc2]]] <- const.1 %*% eta.eta.element[which(c1),which(c2),t1,t2,pf1,pf2] %*% t(const.1)
+          } 
         }
       }
     }
   }
+  etaid <- 0 
+  for (col in 1:dim(eta.eta)[1]){
+    colid <- is.na(eta.eta[,col]) == FALSE
+    if (sum(colid) > 0){
+      etaid <- c(etaid, col)      
+    }
+  }
+  etaid <- etaid[-1]
+  eta.eta <- eta.eta[etaid,etaid]
+  
   eta.rho.element <- array(0, c(nlvc, nt, npf, P[2], max(nrs), nlvc, nt))  
   for (pf in 1:npf){
     for (t1 in 1:nt){
@@ -2132,15 +2514,21 @@ MixLCPA.Hessian <- function(Y, X, param, model){
     }
   }
   eta.rho <- matrix(NA, eta.length, rho.length) 
-  const.1 <- cbind(diag(1, nlvc-1), rep(-1, nlvc-1))
   if (param$rho.time == FALSE){
     for (pf in 1:npf){
       for (t1 in 1:nt){
+        c1 <- is.na(constraint$eta[,t1,pf])
+        nlvc1 <- sum(c1)
         for (t2 in 1:nt){
           for (cls in 1:nlvc){
             for (p in 1:P[2]){
-              const.2 <- cbind(diag(1, nrs[p]-1), rep(-1, nrs[p]-1))
-              eta.rho[index.eta(t1,pf), index.rho(p,cls,t2)] <- const.1 %*% eta.rho.element[,t1,pf,p,1:nrs[p],cls2,t2] %*% t(const.2)
+              c2 <- is.na(constraint$rho[p,,cls,t2]) 
+              nlvc2 <- sum(c2)
+              if (nlvc1*nlvc2 != 0){
+                const.1 <- cbind(diag(1, nlvc1-1), rep(-1, nlvc1-1)) 
+                const.2 <- cbind(diag(1, nlvc2-1), rep(-1, nlvc2-1))
+                eta.rho[index.eta(t1, pf)[which(c1)[-nlvc1]], index.rho(p,cls,t2)[which(c2)[-nlvc2]]] <- const.1 %*% eta.rho.element[which(c1),t1,pf,p,which(c2),cls2,t2] %*% t(const.2)
+              }    
             }
           }
         }
@@ -2149,15 +2537,66 @@ MixLCPA.Hessian <- function(Y, X, param, model){
   } else {
     for (pf in 1:npf){
       for (t1 in 1:nt){
+        c1 <- is.na(constraint$eta[,t1,pf])
+        nlvc1 <- sum(c1)
         for (cls in 1:nlvc){
           for (p in 1:P[2]){
-            const.2 <- cbind(diag(1, nrs[p]-1), rep(-1, nrs[p]-1))
-            eta.rho[index.eta(t1,pf), index.rho(p,cls,1)] <- const.1 %*% apply(eta.rho.element[,t1,pf,p,1:nrs[p],cls2,], c(1,2), sum) %*% t(const.2)
+            c2 <- is.na(constraint$rho[p,,cls,1]) 
+            nlvc2 <- sum(c2)
+            if (nlvc1*nlvc2 != 0){
+              const.1 <- cbind(diag(1, nlvc1-1), rep(-1, nlvc1-1)) 
+              const.2 <- cbind(diag(1, nlvc2-1), rep(-1, nlvc2-1))
+              eta.rho[index.eta(t1, pf)[which(c1)[-nlvc1]], index.rho(p,cls,1)[which(c2)[-nlvc2]]] <- const.1 %*% apply(eta.rho.element[which(c1),t1,pf,p,which(c2),cls,], c(1,2), sum) %*% t(const.2)
+            }   
           }
         }
       }
     }  
   }
+  etaid <- 0 
+  for (row in 1:dim(eta.rho)[1]){
+    id <- is.na(eta.rho[row,]) == FALSE
+    if (sum(id) > 0){
+      etaid <- c(etaid, row)      
+    }
+  }
+  etaid <- etaid[-1]
+  rhoid <- 0 
+  for (row in 1:dim(eta.rho)[2]){
+    id <- is.na(eta.rho[,row]) == FALSE
+    if (sum(id) > 0){
+      rhoid <- c(rhoid, row)      
+    }
+  }
+  rhoid <- rhoid[-1]
+  eta.rho <- eta.rho[etaid,rhoid]
+  
+  eta.eta <- matrix(NA, eta.length, eta.length)
+  for (t1 in 1:nt){
+    for (t2 in 1:nt){
+      for (pf1 in 1:npf){
+        for (pf2 in 1:npf){
+          c1 <- is.na(constraint$eta[,t1,pf1])
+          c2 <- is.na(constraint$eta[,t2,pf2]) #### HERE
+          nlvc1 <- sum(c1) ; nlvc2 <- sum(c2)
+          if (nlvc1*nlvc2 != 0){
+            const.1 <- cbind(diag(1, nlvc1-1), rep(-1, nlvc1-1)) #### HERE
+            const.2 <- cbind(diag(1, nlvc2-1), rep(-1, nlvc2-1))
+            eta.eta[index.eta(t1, pf1)[which(c1)[-nlvc1]], index.eta(t2, pf2)[which(c2)[-nlvc2]]] <- const.1 %*% eta.eta.element[which(c1),which(c2),t1,t2,pf1,pf2] %*% t(const.1)
+          } 
+        }
+      }
+    }
+  }
+  etaid <- 0 
+  for (col in 1:dim(eta.eta)[1]){
+    colid <- is.na(eta.eta[,col]) == FALSE
+    if (sum(colid) > 0){
+      etaid <- c(etaid, col)      
+    }
+  }
+  etaid <- etaid[-1]
+  eta.eta <- eta.eta[etaid,etaid]
   
   ## Hessian matrix: Rho-Rho block ##		
   rho.rho.element <- array(NA,c(P[2],max(nrs),nlvc,nt,P[2],max(nrs),nlvc,nt))
@@ -2194,7 +2633,7 @@ MixLCPA.Hessian <- function(Y, X, param, model){
                 for (k1 in 1:nrs[p1]){
                   for (k2 in 1:nrs[p2]){
                     obs <- which(Y[,p1,t1,2] == k1 & Y[,p2,t2,2] == k2)
-                    rho.rho.element[p1,k1,cls1,t1,p2,k2,cls2,t2] <- sum( post.cls1.t1.cls2.t2.pf[obs,cls1,t1,cls2,t2,pf] - post.cls.t.pf[obs,cls1,t1,pf]*post.cls.t[obs,cls2,t2] ) / (param$rho[p1,k1,cls1,t1]*param$rho[p2,k2,cls2,t2]) 
+                    rho.rho.element[p1,k1,cls1,t1,p2,k2,cls2,t2] <- sum( post.cls1.t1.cls2.t2[obs,cls1,t1,cls2,t2] - post.cls.t[obs,cls1,t1]*post.cls.t[obs,cls2,t2] ) / (param$rho[p1,k1,cls1,t1]*param$rho[p2,k2,cls2,t2]) 
                   }
                 }
               }
@@ -2210,11 +2649,16 @@ MixLCPA.Hessian <- function(Y, X, param, model){
       for (t2 in 1:nt){
         for (p1 in 1:P[2]){     
           for (p2 in 1:P[2]){
-            const.1 <- cbind(diag(1,nrs[p1]-1),rep(-1,nrs[p1]-1))
-            const.2 <- cbind(diag(1,nrs[p2]-1),rep(-1,nrs[p2]-1))
             for (cls1 in 1:nlvc){
               for (cls2 in 1:nlvc){
-                rho.rho[index.rho(p1,cls1,t1), index.rho(p2,cls2,t2)] <- const.1 %*% rho.rho.element[p1,1:nrs[p1],cls1,t1,p2,1:nrs[p2],cls2,t2] %*% t(const.2)         
+                c1 <- is.na(constraint$rho[p1,,cls1,t1])
+                c2 <- is.na(constraint$rho[p2,,cls2,t2]) 
+                nlvc1 <- sum(c1) ; nlvc2 <- sum(c2)
+                if (nlvc1*nlvc2 != 0){
+                  const.1 <- cbind(diag(1, nlvc1-1), rep(-1, nlvc1-1)) 
+                  const.2 <- cbind(diag(1, nlvc2-1), rep(-1, nlvc2-1))
+                  rho.rho[index.rho(p1,cls1,t1)[which(c1)[-nlvc1]], index.rho(p2,cls2,t2)[which(c2)[-nlvc2]]] <- const.1 %*% rho.rho.element[p1,which(c1),cls1,t1,p2,which(c2),cls2,t2] %*% t(const.2)         
+                }        
               }
             } 
           }
@@ -2224,265 +2668,106 @@ MixLCPA.Hessian <- function(Y, X, param, model){
   } else {
     for (p1 in 1:P[2]){     
       for (p2 in 1:P[2]){
-        const.1 <- cbind(diag(1,nrs[p1]-1),rep(-1,nrs[p1]-1))
-        const.2 <- cbind(diag(1,nrs[p2]-1),rep(-1,nrs[p2]-1))
         for (cls1 in 1:nlvc){
           for (cls2 in 1:nlvc){
-            rho.rho[index.rho(p1,cls1,1), index.rho(p2,cls2,1)] <- const.1 %*% apply(rho.rho.element[p1,1:nrs[p1],cls1,,p2,1:nrs[p2],cls2,], c(1,3), sum) %*% t(const.2)         
+            c1 <- is.na(constraint$rho[p1,,cls1,t1])
+            c2 <- is.na(constraint$rho[p2,,cls2,t2]) 
+            nlvc1 <- sum(c1) ; nlvc2 <- sum(c2)
+            if (nlvc1*nlvc2 != 0){
+              const.1 <- cbind(diag(1, nlvc1-1), rep(-1, nlvc1-1)) 
+              const.2 <- cbind(diag(1, nlvc2-1), rep(-1, nlvc2-1))
+              rho.rho[index.rho(p1,cls1,1)[which(c1)[-nlvc1]], index.rho(p2,cls2,1)[which(c2)[-nlvc2]]] <- const.1 %*% apply(rho.rho.element[p1,which(c1),cls1,,p2,which(c2),cls2,], c(1,3), sum) %*% t(const.2)         
+            }   
           }
         }
       }
     }
   }
+  rhoid <- 0 
+  for (row in 1:dim(rho.rho)[2]){
+    id <- is.na(rho.rho[,row]) == FALSE
+    if (sum(id) > 0){
+      rhoid <- c(rhoid, row)      
+    }
+  }
+  rhoid <- rhoid[-1]
+  rho.rho <- rho.rho[rhoid,rhoid]
+  
   output <- list()
   output$score <- score
-  if (ncov == 0){
-    output$Hessian <- rbind(cbind(gamma.gamma, gamma.eta, gamma.mu, gamma.rho),
-                            cbind(t(gamma.eta), eta.eta, eta.mu, eta.rho),
-                            cbind(t(gamma.mu), t(eta.mu), mu.mu, t(rho.mu)),
-                            cbind(t(gamma.rho), t(eta.rho), rho.mu, rho.rho))
-  } else {
-    output$Hessian <- rbind(cbind(beta.beta, beta.eta, beta.mu, beta.rho),
-                            cbind(t(beta.eta), eta.eta, eta.mu, eta.rho),
-                            cbind(t(beta.mu), t(eta.mu), mu.mu, t(rho.mu)),
-                            cbind(t(beta.rho), t(eta.rho), rho.mu, rho.rho))
-  }
-  return(output)
-}
-
-MixLCPA.coverage <- function(N, param, model, nrep = 250, seed = 0){
-  N <- N
-  param <- param
-  model <- model
-  max.iter <- model$max.iter
-  nrep <- nrep
-  ncov <- model$ncov
-  if (ncov > 0){
-    ncov <- dim(param$beta)[1] - 1
-    index.beta <- function(pf){
-      pf <- pf
-      tt <- 1:(ncov + 1) 
-      pf.effect <- (ncov + 1) * (pf - 1)
-      value <- tt + pf.effect
-      return(value)  
-    }
-  }
-  P <- model$P
-  nlvc <- model$nlvc 
-  nrs <- model$nrs
-  nt <- model$nt
-  npf <- model$npf
-  mean <- param$mu
-  sigma <- param$sigma 
-  if (param$rho.time == TRUE){
-    rho.length <- sum(nrs - 1) * nlvc
-  } else { 
-    rho.length <- sum(nrs - 1) * nt * nlvc
-  } 
-  if (param$mu.time == TRUE){
-    mu.length <- dim(param$mu)[1]*nlvc
-  } else { 
-    mu.length <- dim(param$mu)[1]*nlvc * nt
-  } 
-  if (param$sigma.time == TRUE){
-    sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2
-  } else { 
-    sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 * nt
-  } 
-  if (is.null(param$beta) == TRUE){
-    prop.length <- npf - 1
-  } else {
-    prop.length <- (ncov + 1) * (npf - 1) 
-  }
-  if (is.null(param$alpha) == TRUE){
-    eta.length <- (nlvc - 1) * nt * npf
-  } else {
-    eta.length <- (ncovt + 1) * (nlvc - 1) * nt * npf
-  }  
-  num.param <- prop.length + eta.length + mu.length + rho.length
-  param.mat <- coverage.mat <- matrix(0, nrep, num.param)
+  output$redflag <- FALSE
   
-  # Index fuctions 
-  index.prop <- 1:(npf-1) 
-  index.mu <- function(cls,t){
-    t <- t 
-    cls <- cls
-    tt <- 1:P[1]
-    cls.effect <- P[1] * (cls - 1)
-    time.effect <- P[1] * nlvc * (t-1)
-    value <- tt + cls.effect + time.effect
-    return(value) 
+  ## Dimension check ##
+  rho.rho.d <- dim(rho.rho)[1]
+  rho.mu.r <- dim(rho.mu)[1]
+  eta.rho.c <- dim(eta.rho)[2]
+  if (ncov == 0){
+    prop.rho.c <- dim(gamma.rho)[2]
+  } else{
+    prop.rho.c <- dim(beta.rho)[2]
   }
-  index.sigma <- function(cls,t){
-    t <- t 
-    cls <- cls
-    tt <- 1:(P[1]*P[1])
-    cls.effect <- P[1] * P[1] * (cls - 1)
-    time.effect <- P[1] * P[1] * nlvc * (t-1)
-    value <- tt + cls.effect + time.effect
-    return(value)
+  c1 <- rho.rho.d != rho.mu.r # Must be false
+  c2 <- rho.mu.r != eta.rho.c # Must be false
+  c3 <- eta.rho.c != prop.rho.c # Must be false
+  if (c1 + c2 + c3 > 0){ # at least one mismatch
+    output$redflag <- TRUE
   }
-  index.rho <- function(p,cls,t){
-    t <- t
-    p <- p
-    cls <- cls
-    res.effect <- 1:(nrs[p]-1)
-    if (p == 1){
-      item.effect <- 0
-    } else {
-      item.effect <- numeric(P[2])
-      for (item in 1:(p-1)){
-        item.effect[item] <- nrs[item]-1
-      }
-    }
-    cls.effect <- sum(nrs - 1) * (cls - 1)
-    time.effect <- sum(nrs - 1)*nlvc*(t-1) 
-    value <- res.effect + sum(item.effect) + cls.effect + time.effect
-    return(value)
+  eta.eta.d <- dim(eta.eta)[1]
+  eta.mu.r <- dim(eta.mu)[1]
+  eta.rho.r <- dim(eta.rho)[1]
+  if (ncov == 0){
+    prop.eta.c <- dim(gamma.eta)[2]
+  } else{
+    prop.eta.c <- dim(beta.eta)[2]
   }
-  index.eta <- function(t,pf){
-    t <- t 
-    pf <- pf
-    cls.effect <- 1:(nlvc - 1) 
-    time.effect <- (nlvc - 1) * (t - 1)
-    pf.effect <- (nlvc - 1) * nt * (pf - 1)
-    value <- cls.effect + pf.effect + time.effect
-    return(value)
+  c1 <- eta.eta.d != eta.mu.r # Must be false
+  c2 <- eta.mu.r != eta.rho.r # Must be false
+  c3 <- eta.rho.r != prop.eta.c # Must be false
+  if (c1 + c2 + c3 > 0){ # at least one mismatch
+    output$redflag <- TRUE
   }
-  index.alpha <- function(cls,pf){
-    pf <- pf 
-    cls <- cls
-    tt <- 1:(ncovt + 1) 
-    cls.effect <- (ncovt + 1) * (cls - 1)
-    pf.effect <- (ncovt + 1) * (nlvc - 1) * (pf - 1)
-    value <- tt + cls.effect + pf.effect
-    return(value)
+  if (output$redflag == FALSE){ # Return result only if there is no mismatch
+    if (ncov == 0){
+      output$Hessian <- rbind(cbind(gamma.gamma, gamma.eta, gamma.mu, gamma.rho),
+                              cbind(t(gamma.eta), eta.eta, eta.mu, eta.rho),
+                              cbind(t(gamma.mu), t(eta.mu), mu.mu, t(rho.mu)),
+                              cbind(t(gamma.rho), t(eta.rho), rho.mu, rho.rho))
+      output$Hessian2$prop.prop <- gamma.gamma
+    } else {
+      output$Hessian <- rbind(cbind(beta.beta, beta.eta, beta.mu, beta.rho),
+                              cbind(t(beta.eta), eta.eta, eta.mu, eta.rho),
+                              cbind(t(beta.mu), t(eta.mu), mu.mu, t(rho.mu)),
+                              cbind(t(beta.rho), t(eta.rho), rho.mu, rho.rho))
+      output$Hessian2$prop.prop <- beta.beta
+    }
+    output$Hessian2$eta.eta <- eta.eta
+    output$Hessian2$mu.mu <- mu.mu
+    output$Hessian2$rho.rho <- rho.rho
+  } else{
+    output$Hessian <- "Invalid: please adjust constraint"
   }
-  param.invert <- function(param){
-    param <- param
-    mean <- param$mu
-    sigma <- param$sigma 
-    if (param$rho.time == TRUE){
-      rho.length <- sum(nrs - 1) * nlvc
-    } else { 
-      rho.length <- sum(nrs - 1) * nt * nlvc
-    } 
-    if (param$mu.time == TRUE){
-      mu.length <- dim(param$mu)[1]*nlvc
-    } else { 
-      mu.length <- dim(param$mu)[1]*nlvc * nt
-    } 
-    if (param$sigma.time == TRUE){
-      sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2
-    } else { 
-      sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 * nt
-    } 
-    if (is.null(param$beta) == TRUE){
-      prop.length <- npf - 1
-    } else {
-      prop.length <- (ncov + 1) * (npf - 1) 
-    }
-    if (is.null(param$alpha) == TRUE){
-      eta.length <- (nlvc - 1) * nt * npf
-    } else {
-      eta.length <- (ncovt + 1) * (nlvc - 1) * nt * npf
-    }  
-    num.param <- prop.length + eta.length + mu.length + rho.length
-    theta <- rep(NA, num.param)
-    if (is.null(param$beta) == TRUE){
-      theta[index.prop] <- param$prop[2:npf]
-    } else {
-      for (pf in 2:npf){
-        theta[index.beta(pf - 1)] <- param$beta[,pf]
-      }
-    }
-    for (pf in 1:npf){
-      for (t in 1:nt){
-        theta[prop.length + index.eta(t,pf)] <- param$eta[1:(nlvc-1),t,pf] 
-      } 
-    }
-    if (param$mu.time == FALSE){
-      for (t in 1:nt){
-        for (p in 1:P[1]){
-          for (cls in 1:nlvc){
-            theta[prop.length + eta.length + index.mu(cls,t)] <- param$mu[,cls,t]
-          } 
-        }
-      } 
-    } else {
-      for (p in 1:P[1]){
-        for (cls in 1:nlvc){
-          theta[prop.length + eta.length + index.mu(cls,1)] <- param$mu[,cls,1]
-        }   
-      }
-    }
-    if (param$rho.time == FALSE){
-      for (t in 1:nt){
-        for (p in 1:P[2]){
-          for (cls in 1:nlvc){
-            theta[prop.length + eta.length + mu.length + index.rho(p,cls,t)] <- param$rho[p,1:(nrs[p]-1),cls,t]  
-          } 
-        }
-      } 
-    } else {
-      for (p in 1:P[2]){
-        for (cls in 1:nlvc){
-          theta[prop.length + eta.length + mu.length + index.rho(p,cls,1)] <- param$rho[p,1:(nrs[p]-1),cls,1]  
-        } 
-      }
-    }
-    return(theta)
-  }
-  true.val <- param.invert(param)
-  rep <- 1
-  seed  <- seed
-  while (rep != nrep + 1){
-    cat(rep,'th coverage calculation starts','\n')
-    set.seed(rep + seed)
-    dat <- MixLCPA.generate.data(N, X = NULL, Xt = NULL, param, model)
-    Y <- dat$Y
-    Xind <- dat$X
-    for (t in 1:nt){
-      for (p in 1){
-        id <- sample(1:N, N/5, replace = FALSE)
-        Y[id,p,t,1] <- NA
-        id <- sample(1:N, N/5, replace = FALSE)
-        Y[id,p,t,2] <- NA
-      }
-    } 
-    tmp1 <- MixLCPA.EM.iteration(Y, X = Xind, Xt = NULL, param, model)
-    tmp <- MixLCPA.Hessian(Y, X = Xind, tmp1$param, model) 
-    if (singularity(-tmp$Hessian) == FALSE & tmp1$singular == FALSE){
-      S <- solve(-tmp$Hessian)
-      se <- sqrt(diag(S))
-      param.mat[rep,] <- param.invert(tmp1$param)
-      coverage.mat[rep,] <- abs(param.mat[rep,] - true.val)/se <= 1.96
-      cat('Success!!','\n')
-      rep <- rep + 1
-    } else {
-      cat('Coverage calculation at', rep,'th sample fail','\n')
-      seed <- seed + 1
-    }
-  }
-  output <- list()
-  output$coverage <- apply(coverage.mat, 2, mean) 
-  output$SD <- sqrt(apply(param.mat, 2, var))
-  output$RMSE <- sqrt(apply((param.mat - true.val)^2, 2, mean))
-  output$Sbias <- (apply(param.mat, 2, mean) - true.val) / output$SD
-  output$RRMSE <- output$RMSE / apply(param.mat, 2, mean) 
-  output$param.mat <- param.mat
-  output$se <- se
   return(output)
 }
 
-MixLCPA.coverage2 <- function(N, param, model, nrep = 250, seed = 0){
+MixLCPA.coverage <- function(N, param, X = NULL, model, constraint = NULL, nrep = 250, seed = 0){
   N <- N
   param <- param
   model <- model 
+  if (is.null(constraint) == TRUE){
+    constraint <- list()
+    constraint$mu <- array(NA,c(model$P[1], model$nlvc, model$nt))
+    constraint$rho <- array(NA,c(model$P[2], max(model$nrs), model$nlvc, model$nt))
+    constraint$eta <- array(NA,c(model$nlvc, model$nt, model$npf))
+    constraint$prop <- rep(NA, model$npf)
+    constraint$beta <- matrix(NA, model$ncov + 1, model$npf)
+  } else {
+    constraint <- constraint
+  }
   max.iter <- model$max.iter
   nrep <- nrep
   ncovt <- model$ncovt
   ncov <- model$ncov
+  X <- X
   if (ncov >0){
     index.beta <- function(pf){
       pf <- pf
@@ -2499,37 +2784,67 @@ MixLCPA.coverage2 <- function(N, param, model, nrep = 250, seed = 0){
   npf <- model$npf
   mean <- param$mu
   sigma <- param$sigma 
-  if (param$rho.time == TRUE){
-    rho.length <- sum(nrs - 1) * nlvc
-  } else { 
-    rho.length <- sum(nrs - 1) * nt * nlvc
-  } 
-  if (param$mu.time == TRUE){
-    mu.length <- dim(param$mu)[1]*nlvc
-  } else { 
-    mu.length <- dim(param$mu)[1]*nlvc * nt
-  } 
-  if (param$sigma.time == TRUE){
-    sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2
-  } else { 
-    sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 * nt
-  } 
-  if (is.null(param$beta) == TRUE){
-    prop.length <- npf - 1
-  } else {
+  if (is.null(constraint) == TRUE){
+    if (param$rho.time == TRUE){
+      rho.length <- sum(nrs - 1) * nlvc
+    } else { 
+      rho.length <- sum(nrs - 1) * nt * nlvc
+    } 
+    if (param$mu.time == TRUE){
+      mu.length <- dim(param$mu)[1]*nlvc
+    } else { 
+      mu.length <- dim(param$mu)[1]*nlvc * nt
+    } 
     prop.length <- (ncov + 1) * (npf - 1) 
-  }
-  if (is.null(param$alpha) == TRUE){
-    eta.length <- (nlvc - 1) * nt * npf
+    if (is.null(param$alpha) == TRUE){
+      eta.length <- (nlvc - 1) * nt * npf
+    } else {
+      eta.length <- (ncovt + 1) * (nlvc - 1) * nt * npf
+    }  
+    num.param <- prop.length + eta.length + mu.length + rho.length
   } else {
-    eta.length <- (ncovt + 1) * (nlvc - 1) * nt * npf
-  }  
-  num.param <- prop.length + eta.length + mu.length + rho.length
-  param.mat <- coverage.mat <- matrix(0, nrep, num.param)
-  prop.index <- 1:(npf - 1)
-  eta.index <- length(prop.index) + 1 : 80
-  mu.index <- length(prop.index) + length(eta.index) + 1 : 10
-  rho.index <- length(prop.index) + length(eta.index) + length(mu.index) + 1 : 10
+    constraint <- constraint
+    rho.length <- 0
+    if (param$rho.time == FALSE){
+      for (t in 1:nt){
+        for (cls in 1:nlvc){
+          for (p in 1:P[2]){
+            aa <- sum(is.na(constraint$rho[p,,cls,t]))
+            rho.length <- rho.length + aa - 1 
+          }
+        }
+      }
+    } else { 
+      for (cls in 1:nlvc){
+        for (p in 1:P[2]){
+          aa <- sum(is.na(constraint$rho[p,,cls,1]))
+          if (aa !=0 ){
+            rho.length <- rho.length + aa - 1 
+          }
+        }
+      }
+    } 
+    eta.length <- 0
+    for (pf in 1:npf){
+      for (t in 1:nt){
+        aa <- sum(is.na(constraint$eta[,t,pf]))
+        if (aa !=0 ){
+          eta.length <- eta.length + aa - 1 
+        }   
+      }
+    }
+    if (param$mu.time == TRUE){
+      mu.length <- dim(param$mu)[1]*nlvc
+    } else { 
+      mu.length <- dim(param$mu)[1]*nlvc * nt
+    } 
+    prop.length <- (ncov + 1) * (npf - 1) 
+    num.param <- prop.length + eta.length + mu.length + rho.length
+  }
+  prop.index <- 1:((npf - 1)*(ncov + 1))
+  eta.index <- length(prop.index) + 1:eta.length
+  mu.index <- length(prop.index) + length(eta.index) + 1:mu.length
+  rho.index <- length(prop.index) + length(eta.index) + length(mu.index) + 1:rho.length
   
   # Index fuctions 
   index.prop <- 1:(npf-1) 
@@ -2578,15 +2893,6 @@ MixLCPA.coverage2 <- function(N, param, model, nrep = 250, seed = 0){
     value <- cls.effect + pf.effect + time.effect
     return(value)
   }
-  index.alpha <- function(cls,pf){
-    pf <- pf 
-    cls <- cls
-    tt <- 1:(ncovt + 1) 
-    cls.effect <- (ncovt + 1) * (cls - 1)
-    pf.effect <- (ncovt + 1) * (nlvc - 1) * (pf - 1)
-    value <- tt + cls.effect + pf.effect
-    return(value)
-  }
   index.beta <- function(pf){
     pf <- pf
     tt <- 1:(ncov + 1) 
@@ -2594,82 +2900,158 @@ MixLCPA.coverage2 <- function(N, param, model, nrep = 250, seed = 0){
     value <- tt + pf.effect
     return(value)  
   }
-  param.invert <- function(param){
+  param.invert <- function(param, constraint = NULL){
     param <- param
-    mean <- param$mu
-    sigma <- param$sigma 
-    if (param$rho.time == TRUE){
-      rho.length <- sum(nrs - 1) * nlvc
-    } else { 
-      rho.length <- sum(nrs - 1) * nt * nlvc
-    } 
-    if (param$mu.time == TRUE){
-      mu.length <- dim(param$mu)[1]*nlvc
-    } else { 
-      mu.length <- dim(param$mu)[1]*nlvc * nt
-    } 
-    if (param$sigma.time == TRUE){
-      sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2
-    } else { 
-      sigma.length <- dim(param$mu)[1] * (dim(param$mu)[1] + 1)/2 * nt
-    } 
-    if (is.null(param$beta) == TRUE){
-      prop.length <- npf - 1
-    } else {
+    if (is.null(constraint) == TRUE){
+      if (param$rho.time == TRUE){
+        rho.length <- sum(nrs - 1) * nlvc
+      } else { 
+        rho.length <- sum(nrs - 1) * nt * nlvc
+      } 
+      if (param$mu.time == TRUE){
+        mu.length <- dim(param$mu)[1]*nlvc
+      } else { 
+        mu.length <- dim(param$mu)[1]*nlvc * nt
+      } 
       prop.length <- (ncov + 1) * (npf - 1) 
-    }
-    if (is.null(param$alpha) == TRUE){
-      eta.length <- (nlvc - 1) * nt * npf
-    } else {
-      eta.length <- (ncovt + 1) * (nlvc - 1) * nt * npf
-    }  
-    num.param <- prop.length + eta.length + mu.length + rho.length
-    theta <- rep(NA, num.param)
-    if (is.null(param$beta) == TRUE){
-      theta[index.prop] <- param$prop[2:npf]
-    } else {
-      for (pf in 2:npf){
-        theta[index.beta(pf - 1)] <- param$beta[,pf]
-      }
-    }
-    for (pf in 1:npf){
-      for (t in 1:nt){
-        theta[prop.length + index.eta(t,pf)] <- param$eta[1:(nlvc-1),t,pf] 
-      } 
-    }
-    if (param$mu.time == FALSE){
-      for (t in 1:nt){
-        for (p in 1:P[1]){
-          for (cls in 1:nlvc){
-            theta[prop.length + eta.length + index.mu(cls,t)] <- param$mu[,cls,t]
-          } 
+      if (is.null(param$alpha) == TRUE){
+        eta.length <- (nlvc - 1) * nt * npf
+      } else {
+        eta.length <- (ncovt + 1) * (nlvc - 1) * nt * npf
+      }  
+      num.param <- prop.length + eta.length + mu.length + rho.length
+      theta <- rep(NA, num.param)
+      if (ncov == 0){
+        theta[index.prop] <- param$prop[2:npf]
+      } else {
+        for (pf in 2:npf){
+          theta[index.beta(pf - 1)] <- param$beta[,pf]
         }
-      } 
-    } else {
-      for (p in 1:P[1]){
-        for (cls in 1:nlvc){
-          theta[prop.length + eta.length + index.mu(cls,1)] <- param$mu[,cls,1]
-        }   
       }
-    }
-    if (param$rho.time == FALSE){
-      for (t in 1:nt){
-        for (p in 1:P[2]){
-          for (cls in 1:nlvc){
-            theta[prop.length + eta.length + mu.length + index.rho(p,cls,t)] <- param$rho[p,1:(nrs[p]-1),cls,t]  
-          } 
-        }
-      } 
-    } else {
-      for (p in 1:P[2]){
-        for (cls in 1:nlvc){
-          theta[prop.length + eta.length + mu.length + index.rho(p,cls,1)] <- param$rho[p,1:(nrs[p]-1),cls,1]  
+      for (pf in 1:npf){
+        for (t in 1:nt){
+          theta[prop.length + index.eta(t,pf)] <- param$eta[1:(nlvc-1),t,pf] 
         } 
       }
+      if (param$mu.time == FALSE){
+        for (t in 1:nt){
+          for (cls in 1:nlvc){
+            theta[prop.length + eta.length + index.mu(cls,t)] <- param$mu[,cls,t]
+          }
+        } 
+      } else {
+        for (p in 1:P[1]){
+          for (cls in 1:nlvc){
+            theta[prop.length + eta.length + index.mu(cls,1)] <- param$mu[,cls,1]
+          }   
+        }
+      }
+      if (param$rho.time == FALSE){
+        for (t in 1:nt){
+          for (p in 1:P[2]){
+            for (cls in 1:nlvc){
+              theta[prop.length + eta.length + mu.length + index.rho(p,cls,t)] <- param$rho[p,1:(nrs[p]-1),cls,t]  
+            } 
+          }
+        } 
+      } else {
+        for (p in 1:P[2]){
+          for (cls in 1:nlvc){
+            theta[prop.length + eta.length + mu.length + index.rho(p,cls,1)] <- param$rho[p,1:(nrs[p]-1),cls,1]  
+          } 
+        }
+      }
+    } else {
+      constraint <- constraint
+      rho.length <- 0
+      if (param$rho.time == FALSE){
+        for (t in 1:nt){
+          for (cls in 1:nlvc){
+            for (p in 1:P[2]){
+              aa <- sum(is.na(constraint$rho[p,,cls,t]))
+              rho.length <- rho.length + aa - 1 
+            }
+          }
+        }
+      } else { 
+        for (cls in 1:nlvc){
+          for (p in 1:P[2]){
+            aa <- sum(is.na(constraint$rho[p,,cls,1]))
+            if (aa !=0 ){
+              rho.length <- rho.length + aa - 1 
+            }
+          }
+        }
+      } 
+      eta.length <- 0
+      for (pf in 1:npf){
+        for (t in 1:nt){
+          aa <- sum(is.na(constraint$eta[,t,pf]))
+          if (aa !=0 ){
+            eta.length <- eta.length + aa - 1 
+          }   
+        }
+      }
+      if (param$mu.time == TRUE){
+        mu.length <- dim(param$mu)[1]*nlvc
+      } else { 
+        mu.length <- dim(param$mu)[1]*nlvc * nt
+      } 
+      prop.length <- (ncov + 1) * (npf - 1) 
+      num.param <- prop.length + eta.length + mu.length + rho.length
+      if (ncov == 0){
+        prop.vec <- param$prop[2:npf]
+      } else {
+        prop.vec <- 0
+        for (pf in 2:npf){
+          prop.vec <- c(prop.vec, param$beta[,pf])
+        }
+        prop.vec <- prop.vec[-1]
+      }
+      eta.vector <- 0
+      for (pf in 1:npf){
+        for (t in 1:nt){
+          id <- is.na(constraint$eta[,t,pf])
+          if (sum(id) > 0){
+            eta.vector <- c(eta.vector, param$eta[which(id)[-sum(id)],t,pf])
+          }
+        }
+      }
+      eta.vector <- eta.vector[-1]
+      if (param$mu.time == FALSE){
+        mu.vector <- as.vector(param$mu)
+      } else {
+        mu.vector <- as.vector(param$mu[,,1])
+      }
+      rho.vector <- 0
+      if (param$rho.time == FALSE){
+        for (t in 1:nt){
+          for (cls in 1:nlvc){
+            for (p in 1:P[2]){
+              id <- is.na(constraint$rho[p,1:nrs[p],cls,t])
+              if (sum(id) > 0){
+                rho.vector <- c(rho.vector, param$rho[p,which(id)[-sum(id)],cls,t])
+              }
+            } 
+          }
+        } 
+      } else {
+        for (cls in 1:nlvc){
+          for (p in 1:P[2]){
+            id <- is.na(constraint$rho[p,1:nrs[p],cls,1])
+            if (sum(id) > 0){
+              rho.vector <- c(rho.vector, param$rho[p,which(id)[-sum(id)],cls,1])
+            }
+          } 
+        }
+      }
+      rho.vector <- rho.vector[-1]
+      theta <- c(prop.vec, eta.vector, mu.vector, rho.vector)
     }
     return(theta)
   }
-  true.val <- param.invert(param)
+  true.val <- param.invert(param, constraint)
+  param.mat <- coverage.mat <- matrix(0, nrep, num.param)
   rep <- 1
   seed  <- seed
   while (rep != nrep + 1){
@@ -2678,45 +3060,43 @@ MixLCPA.coverage2 <- function(N, param, model, nrep = 250, seed = 0){
     dat <- MixLCPA.generate.data(N, X = NULL, Xt = NULL, param)
     Y <- dat$Y
     Xind <- dat$X
-    for (t in 1:nt){
-      for (p in 1){
-        id <- sample(1:N, N/5, replace = FALSE)
-        Y[id,p,t,1] <- NA
-        id <- sample(1:N, N/5, replace = FALSE)
-        Y[id,p,t,2] <- NA
-      }
-    } 
-    tmp1 <- MixLCPA.EM.iteration(Y, X = Xind, Xt = NULL, param, model)
-    tmp <- MixLCPA.Hessian(Y, X = Xind, tmp1$param, model) 
-    c1 <- singularity(-tmp$Hessian[prop.index,prop.index])
-    c2 <- singularity(-tmp$Hessian[eta.index,eta.index])
-    c3 <- singularity(-tmp$Hessian[mu.index,mu.index])
-    c4 <- singularity(-tmp$Hessian[rho.index,rho.index])
-    if ( (c1 + c2 + c3 + c4) == 0 & tmp1$singular == FALSE){
-      S1 <- solve(-tmp$Hessian[prop.index,prop.index])
-      S2 <- solve(-tmp$Hessian[eta.index,eta.index])
-      S3 <- solve(-tmp$Hessian[mu.index,mu.index])
-      S4 <- solve(-tmp$Hessian[rho.index,rho.index])
-      se <- sqrt(c(diag(S1),diag(S2),diag(S3),diag(S4)))
-      param.mat[rep,] <- param.invert(tmp1$param)
-      coverage.mat[rep,] <- abs(param.mat[rep,] - true.val)/se <= 1.96
-      cat('Success!!','\n')
-      rep <- rep + 1
-    } else {
-      cat('Coverage calculation at', rep,'th sample fail','\n')
+    tmp1 <- MixLCPA.EM.iteration(Y, X = Xind, Xt = NULL, param, model, constraint)
+    if (tmp1$redflag == FALSE){
+      tmp <- MixLCPA.Hessian(Y, X = Xind, tmp1$param, model, constraint) 
+      if (tmp$redflag == FALSE){ # Error due to boundary solution
+        if (singularity(-tmp$Hessian) == FALSE){
+          S <- solve(-tmp$Hessian)
+          se <- sqrt(diag(S))
+          param.mat[rep,] <- param.invert(tmp1$param, constraint)
+          coverage.mat[rep,] <- abs(param.mat[rep,] - true.val)/se <= 1.96
+          cat('Success!!','\n')
+          rep <- rep + 1
+        } else {
+          cat('Coverage calculation at', rep,'th sample fail','\n')
+          seed <- seed + 1
+        }
+      } else {
+        cat('Model fit', rep,'th sample fail','\n')
+        seed <- seed + 1
+      }  
+    } else{
+      cat('Model fit', rep,'th sample fail','\n')
       seed <- seed + 1
     }
   }
   output <- list()
+  output$param.mat <- param.mat 
+  output$ave.param <- apply(param.mat, 2, mean) 
   output$coverage <- apply(coverage.mat, 2, mean) 
   output$SD <- sqrt(apply(param.mat, 2, var))
-  output$RMSE <- sqrt(apply((param.mat - true.val)^2, 2, mean))
+  output$RMSE <- sqrt(apply((param.mat - matrix(true.val, dim(param.mat)[1], dim(param.mat)[2], byrow=TRUE))^2, 2, mean))
   output$Sbias <- (apply(param.mat, 2, mean) - true.val) / output$SD
-  output$RRMSE <- output$RMSE / apply(param.mat, 2, mean) 
   return(output)
 }
+
+
 #############################
-###### REAL DATA FUNCTIONS ###
+###### REAL DATA FUNCTION ###
 #############################
 
 MixedLCA.data.set <- function(data, time, id, classes, profiles, continuous_variables,
