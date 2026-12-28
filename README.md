@@ -9,12 +9,17 @@ In the folder titled LCPA for Mixed Outcomes (project 1) you can find the follow
 
 1. Source code: mixedlcpa.R
    This code contains the main functions needed to run LCPA. 
-3. Source code: mixedlcpa_updatefns.R
+2. Source code: mixedlcpa_updatefns.R
    This is a supplemental code for the mixedlcpa.R file in which we want to impose constraints, i.e., when we want to reduce the dimensionality & we know some parameters can be       forced to be 0 or 1
-4. Example code: Simulation_Framework.R
-   This is the setup to run all simulations, the full code can be executed by uncommenting the specific parameters needed
+3. Example code: Simulation_Framework.R
+   This is the setup to run the first set of simulations, the full code can be executed by uncommenting the specific parameters needed
+4. Example code: ADNI_revision_simul2.R
+   This is the setup to run the second set of simulations based on submission for manuscript revision. 
+   The corresponding Rdata used for this simulation is at : ADNI_revision_112926.Rdata
 5. Example code: Data_Analysis_Framework.R
    This a comprehensive file detailing all steps necessary for real data analysis using mixedlcpa. We use the ADNI data, we have not included in our files, but any user can           downloaded at https://adni.loni.usc.edu after requesting access.
+
+
 
 ## Project 2: 
 
